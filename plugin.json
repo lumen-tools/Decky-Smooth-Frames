@@ -6,10 +6,12 @@
   "publish": {
     "tags": [
       "frame-generation",
+      "scaling",
+      "fsr",
       "performance",
       "vulkan"
     ],
-    "description": "Driver-style frame generation for the Steam Deck, based on the open-source afmf-linux layer: per-game toggle, live status and a base frame rate limiter. Not affiliated with AMD, NVIDIA or Valve.",
+    "description": "Driver-style frame generation for the Steam Deck, based on the open-source afmf-linux layer, plus optional FSR 1 scaling before frame generation: per-game toggle, live status and a base frame rate limiter. Not affiliated with AMD, NVIDIA, Valve or the MAKO project.",
     "image": ""
   }
 }

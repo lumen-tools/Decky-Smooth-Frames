@@ -18,11 +18,17 @@ import { MdSlowMotionVideo } from "react-icons/md";
 
 // afmf-linux's three options, named after AFMF 2.1 in AMD Software
 interface Profile {
+  fg: boolean;
   search_mode: "auto" | "standard" | "high";
   performance_mode: "auto" | "quality" | "performance";
   fast_motion: "repeat" | "blend";
   // base frame rate limit (0 = off)
   limit: number;
+  // scaling with FSR 1, as in AMD's RSR
+  scaling: "off" | "fsr";
+  scale_mode: "auto" | "custom";
+  scale_factor: number; // hundredths, 100-200 = 1.00-2.00
+  sharpness: number; // percent
 }
 
 interface LayerStatus {
@@ -37,6 +43,8 @@ interface GameState {
   appid: string;
   enabled: boolean;
   profile: Profile;
+  // Compare (A/B) is on for the running session
+  compare: boolean;
 }
 
 interface GameEntry {
@@ -60,12 +68,17 @@ type LiveState =
   | "stale"
   | "repeating"
   | "live_off"
+  | "compare"
   | "unpaced"
+  | "scaling_only"
   | "error";
 
 interface Live {
   state: LiveState;
   age?: number;
+  // Steam's frame limit in force (0 = off) and the screen's refresh rate
+  steam_limit?: number;
+  panel_hz?: number;
   layer?: boolean;
   problem?: string | null;
   reason?: string | null;
@@ -78,6 +91,14 @@ interface Live {
   min_fps?: number;
   limit?: number;
   restart_needed?: boolean;
+  scaling?: {
+    active: boolean;
+    pending?: boolean;
+    method?: string;
+    source?: number[];
+    output?: number[];
+    reason?: string | null;
+  };
 }
 
 const getStatus = callable<[], LayerStatus>("get_status");
@@ -86,6 +107,7 @@ const getGame = callable<[string], GameState>("get_game");
 const setGameEnabled = callable<[string, string, boolean], GameState>("set_game_enabled");
 const setGameProfile = callable<[string, Profile], GameState>("set_game_profile");
 const resetGameProfile = callable<[string], GameState>("reset_game_profile");
+const setCompare = callable<[string, boolean], GameState>("set_compare");
 const forgetGame = callable<[string], boolean>("forget_game");
 const listGames = callable<[], GameEntry[]>("list_games");
 const getLaunchMigration = callable<[], { needed: boolean; old_wrapper_name: string; appids: string[] }>(
@@ -162,6 +184,19 @@ function stripWrapper(opts: string, wrapper: string): string {
   return out;
 }
 
+// Other tools that put frame generation or a MAKO layer into a game: only one per game.
+const OTHER_TOOLS: { match: string; name: string }[] = [
+  { match: "ls-deck-run", name: "LS Deck" },
+  { match: "mako-run", name: "MAKO" },
+  { match: "mako-launch", name: "MAKO" },
+  { match: "lsfg-vk", name: "lsfg-vk" },
+  { match: "~/lsfg", name: "lsfg-vk" },
+];
+
+function otherTool(opts: string): string | null {
+  return OTHER_TOOLS.find((t) => opts.includes(t.match))?.name ?? null;
+}
+
 function addWrapper(opts: string, wrapper: string, appid: string): string {
   const clean = stripWrapper(opts, wrapper);
   const part = `${wrapper} ${appid} %command%`;
@@ -198,10 +233,12 @@ const TONE_COLOR: Record<Tone, string> = {
 
 function describe(live: Live | null, enabled: boolean, launchOk: boolean): { tone: Tone; title: string; detail?: string } {
   if (!live) return { tone: "grey", title: "Loading status…" };
+  if (live.state === "live_off" && enabled && live.scaling?.active)
+    return { tone: "green", title: "Scaling active – frame generation off", detail: "Frame generation switches on instantly while the game runs." };
   if (live.state === "live_off" || (!enabled && live.state !== "no_session" && live.state !== "off"))
     return {
       tone: "grey",
-      title: "Off",
+      title: enabled ? "Frame generation off" : "Off",
       detail: "Real frames only, no frame limit. Turn it back on to compare – it switches instantly while the game runs.",
     };
   const fps =
@@ -211,12 +248,20 @@ function describe(live: Live | null, enabled: boolean, launchOk: boolean): { ton
       if (enabled && !launchOk)
         return { tone: "red", title: "Launch option missing", detail: "Turn the toggle off and on again." };
       return enabled
-        ? { tone: "yellow", title: "Enabled – restart required", detail: "Frame generation loads when the game starts. Quit and relaunch it." }
+        ? { tone: "yellow", title: "Enabled – restart required", detail: "Smooth Frames loads when the game starts. Quit and relaunch it." }
         : { tone: "grey", title: "Off" };
     case "off":
       return enabled
-        ? { tone: "yellow", title: "Enabled – restart required", detail: "This session was started without frame generation." }
+        ? { tone: "yellow", title: "Enabled – restart required", detail: "This session was started without Smooth Frames." }
         : { tone: "grey", title: "Off", detail: "Will not load on the next launch." };
+    case "scaling_only":
+      return { tone: "green", title: "Scaling active – frame generation off" };
+    case "compare":
+      return {
+        tone: "blue",
+        title: "Compare: real frames only",
+        detail: `${live.real_fps} real FPS, still limited to ${live.limit} FPS. Switch Compare off to see frame generation again.`,
+      };
     case "no_live":
       return { tone: "blue", title: "Loaded", detail: "No statistics from the layer for this session." };
     case "starting":
@@ -273,6 +318,50 @@ function describe(live: Live | null, enabled: boolean, launchOk: boolean): { ton
   }
 }
 
+// MAKO's reasons for not scaling, in plain words
+const SCALING_REASON: Record<string, string> = {
+  "gamescope-presentation-target-no-headroom":
+    "the game outputs at the screen's resolution. Lower it in the game's settings; if it already is, try windowed or exclusive fullscreen.",
+  "variable-surface-no-headroom":
+    "the game outputs at the screen's resolution. Lower it in the game's settings; if it already is, try windowed or exclusive fullscreen.",
+  "variable-surface-memory-budget": "not enough graphics memory for the larger image.",
+  "gamescope-presentation-target-unavailable": "the screen size could not be read from Gamescope. Restart the game.",
+  "gamescope-wsi-surface-unproven": "the screen size could not be read from Gamescope. Restart the game.",
+  "application-extent-mismatch": "the game picked its own window size. Try another display mode in the game.",
+  "application-extent-override-no-source-presentation-split":
+    "the game picked its own window size. Try another display mode in the game.",
+  "factor-not-upscaling": "a factor of 1.0 does not scale.",
+  "swapchain-shape-unsupported": "the game's output format is not supported.",
+  "swapchain-format-unsupported": "the game's output format is not supported.",
+  "queue-presentation-unsupported": "the game's output format is not supported.",
+  "queue-commands-unsupported": "the game's output format is not supported.",
+  "process-unsupported": "not supported for this program.",
+};
+
+function scalingReason(reason?: string | null): string {
+  if (!reason) return " – the game may not render with Vulkan.";
+  return `: ${SCALING_REASON[reason] ?? reason}`;
+}
+
+function ScalingLine({ scaling }: { scaling: NonNullable<Live["scaling"]> }) {
+  if (!scaling.active) {
+    if (scaling.pending) return <div style={{ opacity: 0.8 }}>Scaling: starting…</div>;
+    return (
+      <div style={{ color: TONE_COLOR.yellow }}>
+        Scaling not active{scalingReason(scaling.reason)}
+      </div>
+    );
+  }
+  const size =
+    scaling.source?.[0] && scaling.output?.[0]
+      ? ` · ${scaling.source[0]}×${scaling.source[1]} → ${scaling.output[0]}×${scaling.output[1]}`
+      : "";
+  return <div style={{ opacity: 0.8 }}>Scaling: FSR{size}</div>;
+}
+
+// states in which frame generation runs (Steam's frame limit then cuts it)
+const FG_RUNNING: LiveState[] = ["active", "partial", "below_min", "idle", "repeating", "unpaced", "stale"];
+
 function GameLine({ app, live, enabled, launchOk }: { app: RunningApp; live: Live | null; enabled: boolean; launchOk: boolean }) {
   const d = describe(live, enabled, launchOk);
   const restart = enabled && live?.restart_needed && live.state !== "no_session" && live.state !== "off";
@@ -296,6 +385,16 @@ function GameLine({ app, live, enabled, launchOk }: { app: RunningApp; live: Liv
         <span>{d.title}</span>
       </div>
       {d.detail && <div style={{ opacity: 0.8 }}>{d.detail}</div>}
+      {live?.scaling && (enabled || live.scaling.active) && <ScalingLine scaling={live.scaling} />}
+      {!enabled && live?.scaling?.active && (
+        <div style={{ color: TONE_COLOR.yellow }}>Scaling stays active until the game restarts.</div>
+      )}
+      {enabled && live?.steam_limit && FG_RUNNING.includes(live.state) ? (
+        <div style={{ color: TONE_COLOR.yellow }}>
+          Steam's frame limit is set to {live.steam_limit} FPS – set it to Off or {live.panel_hz ?? 60} for frame
+          generation and limit the real frames here instead.
+        </div>
+      ) : null}
       {restart && <div style={{ color: TONE_COLOR.yellow }}>Restart the game to apply your changes.</div>}
     </div>
   );
@@ -310,7 +409,7 @@ function limitText(v: number): string {
   return `Limits the game's real (base) frames to ${v} FPS. Frame generation doubles them: ${v} → ${v * 2} FPS on screen. Applies instantly, only while Smooth Frames is on.`;
 }
 
-function LimitControl({ value, fallback, onChange }: { value: number; fallback: number; onChange: (v: number) => void }) {
+function LimitControl({ value, fallback, onChange }: { value: number; fallback: number; onChange: (v: number, slider: boolean) => void }) {
   const [v, setV] = useState(value);
   useEffect(() => setV(value), [value]);
   const enabled = v > 0;
@@ -324,7 +423,7 @@ function LimitControl({ value, fallback, onChange }: { value: number; fallback: 
           onChange={(on) => {
             const next = on ? fallback : 0;
             setV(next);
-            onChange(next);
+            onChange(next, false);
           }}
         />
       </PanelSectionRow>
@@ -341,7 +440,7 @@ function LimitControl({ value, fallback, onChange }: { value: number; fallback: 
             valueSuffix=" FPS"
             onChange={(n) => {
               setV(n);
-              onChange(n);
+              onChange(n, true);
             }}
           />
         </PanelSectionRow>
@@ -355,31 +454,63 @@ function GameSettings({
   onChange,
   onReset,
   deck,
+  compare,
+  running,
+  onCompare,
 }: {
   profile: Profile;
   onChange: (p: Profile) => void;
   onReset: () => void;
   deck: LayerStatus["deck_model"];
+  compare: boolean;
+  running: boolean;
+  onCompare: (on: boolean) => void;
 }) {
-  const [p, setP] = useState<Profile>(profile);
+  const [p, set] = useProfileEditor(profile, onChange);
   const [showOptions, setShowOptions] = useState(false);
-  useEffect(() => setP(profile), [profile]);
-  const save = useDebounced<Profile>(onChange, 350);
-  const set = <K extends keyof Profile>(k: K, v: Profile[K]) => {
-    const next = { ...p, [k]: v };
-    setP(next);
-    save(next);
-  };
   // half the built-in refresh rate when the limit is switched back on
   const fallback = deck === "oled" ? 45 : 30;
 
   return (
     <>
-      <LimitControl value={p.limit} fallback={fallback} onChange={(v) => set("limit", v)} />
       <PanelSectionRow>
-        <ToggleField label="Frame Generation Options" checked={showOptions} onChange={setShowOptions} />
+        <ToggleField
+          label="Frame Generation"
+          description={
+            p.fg
+              ? "Doubles the frame rate. Switches instantly while the game runs."
+              : "Off – real frames only. Switches instantly while the game runs."
+          }
+          checked={p.fg}
+          onChange={(v) => set("fg", v)}
+        />
       </PanelSectionRow>
-      {showOptions && (
+      {p.fg && <LimitControl value={p.limit} fallback={fallback} onChange={(v, slider) => set("limit", v, slider)} />}
+      {p.fg && (
+        <PanelSectionRow>
+          <ToggleField
+            label="Compare"
+            description={
+              p.limit <= 0
+                ? "Needs a frame rate limit, so real frames and frame generation run at the same base frame rate."
+                : !running
+                  ? "A/B while the game runs: real frames only, still limited to the frame rate limit."
+                  : compare
+                    ? `Real frames only at ${p.limit} FPS. Switch off for frame generation: ${p.limit} → ${p.limit * 2} FPS.`
+                    : `Real frames only, still limited to ${p.limit} FPS. Off again at the next game start.`
+            }
+            checked={compare && p.limit > 0}
+            disabled={p.limit <= 0 || (!running && !compare)}
+            onChange={onCompare}
+          />
+        </PanelSectionRow>
+      )}
+      {p.fg && (
+        <PanelSectionRow>
+          <ToggleField label="Frame Generation Options" checked={showOptions} onChange={setShowOptions} />
+        </PanelSectionRow>
+      )}
+      {p.fg && showOptions && (
         <>
           <PanelSectionRow>
             <DropdownItem
@@ -430,18 +561,132 @@ function GameSettings({
   );
 }
 
-function useDebounced<T>(fn: (v: T) => void, ms: number) {
-  const t = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const latest = useRef(fn);
-  latest.current = fn;
-  return useCallback(
-    (v: T) => {
-      if (t.current) clearTimeout(t.current);
-      t.current = setTimeout(() => latest.current(v), ms);
-    },
-    [ms],
+// Factor as in Lossless Scaling: 1.0, 1.25, 1.5 …
+function formatFactor(hundredths: number): string {
+  return (hundredths / 100).toFixed(hundredths % 10 === 0 ? 1 : 2);
+}
+
+// Scaling with FSR 1, as in AMD's RSR: the game renders smaller, FSR 1 scales it to the screen
+// before frame generation. Auto fills the screen; Custom uses a factor of 1.0-2.0.
+function ScalingSettings({ profile, onChange }: { profile: Profile; onChange: (p: Profile) => void }) {
+  const [p, set] = useProfileEditor(profile, onChange);
+  const on = p.scaling !== "off";
+  const custom = p.scale_mode === "custom";
+  return (
+    <>
+      <PanelSectionRow>
+        <DropdownItem
+          label="Scaling"
+          description={
+            on
+              ? "Lower the resolution in the game's settings: FSR 1 scales it up before frame generation. Restart the game after turning it on or off."
+              : "Off – the game is shown at its own resolution. Restart the game after turning it on."
+          }
+          rgOptions={[
+            { data: "off", label: "Off" },
+            { data: "fsr", label: "FSR" },
+          ]}
+          selectedOption={p.scaling}
+          onChange={(o) => set("scaling", o.data)}
+        />
+      </PanelSectionRow>
+      {on && (
+        <>
+          <PanelSectionRow>
+            <DropdownItem
+              label="Mode"
+              description={
+                custom
+                  ? "The game's resolution × the factor, at most the screen size. Restart the game after changing it."
+                  : "Scales the game's resolution up to the screen size (at most 2×), keeping its aspect ratio."
+              }
+              rgOptions={[
+                { data: "auto", label: "Auto" },
+                { data: "custom", label: "Custom" },
+              ]}
+              selectedOption={p.scale_mode}
+              onChange={(o) => set("scale_mode", o.data)}
+            />
+          </PanelSectionRow>
+          {custom && (
+            <PanelSectionRow>
+              <SliderField
+                label={`Factor  ${formatFactor(p.scale_factor)}`}
+                value={p.scale_factor}
+                min={100}
+                max={200}
+                step={5}
+                notchCount={5}
+                notchLabels={[
+                  { notchIndex: 0, label: "1.0", value: 100 },
+                  { notchIndex: 1, label: "1.25", value: 125 },
+                  { notchIndex: 2, label: "1.5", value: 150 },
+                  { notchIndex: 3, label: "1.75", value: 175 },
+                  { notchIndex: 4, label: "2.0", value: 200 },
+                ]}
+                onChange={(n) => set("scale_factor", n, true)}
+              />
+            </PanelSectionRow>
+          )}
+          <PanelSectionRow>
+            <SliderField
+              label="Sharpness"
+              value={p.sharpness}
+              min={0}
+              max={100}
+              step={5}
+              showValue={true}
+              valueSuffix=" %"
+              onChange={(n) => set("sharpness", n, true)}
+            />
+          </PanelSectionRow>
+        </>
+      )}
+    </>
   );
 }
+
+// Local copy of the profile for one section. Dropdowns and toggles save at once, sliders after
+// a short pause; a pending save is sent when the section closes, and the game's saved profile
+// never overwrites a change that is still on its way.
+function useProfileEditor(profile: Profile, onChange: (p: Profile) => void) {
+  const [p, setP] = useState<Profile>(profile);
+  const cur = useRef<Profile>(profile);
+  const pending = useRef(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latest = useRef(onChange);
+  latest.current = onChange;
+  useEffect(() => {
+    if (pending.current) return;
+    cur.current = profile;
+    setP(profile);
+  }, [profile]);
+  const flush = useCallback(() => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    if (!pending.current) return;
+    pending.current = false;
+    latest.current(cur.current);
+  }, []);
+  useEffect(() => flush, [flush]);
+  const patch = useCallback(
+    (changes: Partial<Profile>, slider = false) => {
+      cur.current = { ...cur.current, ...changes };
+      setP(cur.current);
+      pending.current = true;
+      if (timer.current) clearTimeout(timer.current);
+      if (slider) timer.current = setTimeout(flush, 350);
+      else flush();
+    },
+    [flush],
+  );
+  const set = <K extends keyof Profile>(k: K, v: Profile[K], slider = false) =>
+    patch({ [k]: v } as Partial<Profile>, slider);
+  return [p, set, patch] as const;
+}
+
+const FG_KEYS: (keyof Profile)[] = ["fg", "search_mode", "performance_mode", "fast_motion", "limit"];
+const SCALING_KEYS: (keyof Profile)[] = ["scaling", "scale_mode", "scale_factor", "sharpness"];
 
 // ---------------------------------------------------------------------------------------------
 // main panel
@@ -451,12 +696,33 @@ function Content() {
   const [status, setStatus] = useState<LayerStatus | null>(null);
   const [app, setApp] = useState<RunningApp | null>(currentApp());
   const [game, setGame] = useState<GameState | null>(null);
+  const [conflict, setConflict] = useState<string | null>(null);
   const [launchOk, setLaunchOk] = useState(true);
   const [toggling, setToggling] = useState(false);
   const [live, setLive] = useState<Live | null>(null);
   const [games, setGames] = useState<GameEntry[]>([]);
   const enabledCount = games.filter((g) => g.enabled).length;
   const [cleaning, setCleaning] = useState(false);
+  // the two sections save independently: each sends only its own keys on top of the latest profile
+  const gameRef = useRef<GameState | null>(null);
+  gameRef.current = game;
+  // the newest profile, including saves still on their way (two sections can save at once)
+  const sentProfile = useRef<Profile | null>(null);
+  const saveSeq = useRef(0);
+  const saveKeys = (keys: (keyof Profile)[]) => async (p: Profile) => {
+    const cur = gameRef.current;
+    if (!app || !cur) return;
+    const merged = { ...(sentProfile.current ?? cur.profile) } as Record<string, unknown>;
+    for (const k of keys) merged[k] = p[k];
+    sentProfile.current = merged as unknown as Profile;
+    const seq = ++saveSeq.current;
+    try {
+      const g = await setGameProfile(app.appid, merged as unknown as Profile);
+      if (seq === saveSeq.current) setGame(g); // else a newer save is on its way: its answer counts
+    } finally {
+      if (seq === saveSeq.current) sentProfile.current = null;
+    }
+  };
 
   const refreshStatus = useCallback(async () => setStatus(await getStatus()), []);
   const refreshGames = useCallback(async () => setGames(await listGames()), []);
@@ -485,10 +751,13 @@ function Content() {
       const g = await getGame(app.appid);
       if (cancelled) return;
       setGame(g);
-      if (g.enabled && status) {
+      setConflict(null);
+      if (status) {
         try {
           const opts = await readLaunchOptions(app.appid, app.shortcut);
-          if (!cancelled) setLaunchOk(hasWrapper(opts, status.wrapper));
+          if (cancelled) return;
+          if (g.enabled) setLaunchOk(hasWrapper(opts, status.wrapper));
+          setConflict(otherTool(opts));
         } catch {
           /* keep the last value */
         }
@@ -589,19 +858,49 @@ function Content() {
               )
             }
             checked={enabled}
-            disabled={!app || !layerReady || toggling || !game}
+            disabled={!app || !layerReady || toggling || !game || (!enabled && !!conflict)}
             onChange={toggleGame}
           />
         </PanelSectionRow>
+        {app && conflict && (
+          <PanelSectionRow>
+            <div style={{ color: TONE_COLOR.yellow }}>
+              {enabled
+                ? `${conflict} is also in this game's launch options. Use only one per game.`
+                : `${conflict} is on for this game. Turn it off there first – only one per game.`}
+            </div>
+          </PanelSectionRow>
+        )}
         {app && game?.enabled && (
           <GameSettings
             deck={status?.deck_model ?? null}
             profile={game.profile}
-            onChange={async (p) => setGame(await setGameProfile(app.appid, p))}
+            onChange={saveKeys(FG_KEYS)}
             onReset={async () => setGame(await resetGameProfile(app.appid))}
+            compare={game.compare}
+            running={!!live && !["no_session", "off", "error"].includes(live.state)}
+            onCompare={async (on) => {
+              try {
+                setGame(await setCompare(app.appid, on));
+                setTimeout(async () => setLive(await getLiveStatus(app.appid)), 400);
+              } catch (e) {
+                toaster.toast({ title: "Smooth Frames", body: String(e) });
+              }
+            }}
           />
         )}
       </PanelSection>
+
+      {app && game?.enabled && (
+        <PanelSection title="Scaling">
+          <ScalingSettings profile={game.profile} onChange={saveKeys(SCALING_KEYS)} />
+          {!game.profile.fg && game.profile.scaling === "off" && (
+            <PanelSectionRow>
+              <div style={{ color: TONE_COLOR.yellow }}>Nothing is active yet: turn on Frame Generation or Scaling.</div>
+            </PanelSectionRow>
+          )}
+        </PanelSection>
+      )}
 
       {enabledCount > 0 && (
         <PanelSection>
