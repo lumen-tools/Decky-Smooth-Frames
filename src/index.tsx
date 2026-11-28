@@ -76,6 +76,9 @@ type LiveState =
 interface Live {
   state: LiveState;
   age?: number;
+  // Steam's frame limit in force (0 = off) and the screen's refresh rate
+  steam_limit?: number;
+  panel_hz?: number;
   layer?: boolean;
   problem?: string | null;
   reason?: string | null;
@@ -356,6 +359,9 @@ function ScalingLine({ scaling }: { scaling: NonNullable<Live["scaling"]> }) {
   return <div style={{ opacity: 0.8 }}>Scaling: FSR{size}</div>;
 }
 
+// states in which frame generation runs (Steam's frame limit then cuts it)
+const FG_RUNNING: LiveState[] = ["active", "partial", "below_min", "idle", "repeating", "unpaced", "stale"];
+
 function GameLine({ app, live, enabled, launchOk }: { app: RunningApp; live: Live | null; enabled: boolean; launchOk: boolean }) {
   const d = describe(live, enabled, launchOk);
   const restart = enabled && live?.restart_needed && live.state !== "no_session" && live.state !== "off";
@@ -383,6 +389,12 @@ function GameLine({ app, live, enabled, launchOk }: { app: RunningApp; live: Liv
       {!enabled && live?.scaling?.active && (
         <div style={{ color: TONE_COLOR.yellow }}>Scaling stays active until the game restarts.</div>
       )}
+      {enabled && live?.steam_limit && FG_RUNNING.includes(live.state) ? (
+        <div style={{ color: TONE_COLOR.yellow }}>
+          Steam's frame limit is set to {live.steam_limit} FPS – set it to Off or {live.panel_hz ?? 60} for frame
+          generation and limit the real frames here instead.
+        </div>
+      ) : null}
       {restart && <div style={{ color: TONE_COLOR.yellow }}>Restart the game to apply your changes.</div>}
     </div>
   );

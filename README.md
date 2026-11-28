@@ -129,8 +129,9 @@ either.
 | A/B: real frames against frame generation | *Compare* | at the refresh rate or off |
 
 With frame generation, Steam's limit counts the frames on screen, generated ones included, so it would
-cut frame generation instead of holding the real frames. (With scaling on, a lower Steam limit holds the real frames instead, because the scaler sits
-before frame generation – still, use one limit at a time.)
+cut frame generation instead of holding the real frames. The live status warns while frame generation runs and Steam's
+limit is set below the refresh rate. Steam's limit works at every value without frame generation, also at
+40 FPS on the LCD, where Steam lowers the screen to 40 Hz.
 
 Without scaling, a Steam limit below the plugin's only lets fewer frames reach the screen; the game keeps
 running at the plugin's limit. The performance overlay counts after the generated frames (about 60 with a

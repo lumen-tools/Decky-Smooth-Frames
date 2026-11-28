@@ -332,6 +332,8 @@ if [ "$scaling" = 1 ]; then
   # game -> FSR 1 -> frame generation -> screen.
   export MAKO_CONFIG="$MAKO_CONF"
   export MAKO_PROFILE_FALLBACK="$appid"
+  # Steam's frame limit for the live status (frame generation works best without it)
+  export MAKO_REPORT_REFRESH_CYCLE=1
   if [ "$on" = 1 ]; then
     export VK_LAYER_PATH="$EXPLICIT_DIR${VK_LAYER_PATH:+:$VK_LAYER_PATH}"
     export VK_INSTANCE_LAYERS="__LAYER_NAME__${VK_INSTANCE_LAYERS:+:$VK_INSTANCE_LAYERS}"
@@ -607,6 +609,22 @@ REPEAT_MARK = "repeating frames"
 # generated one right before the real one, so it never gets its half of the interval.
 UNPACED_MARK = "without pacing"
 PROBLEM_RE = re.compile(r"\[AFMF (error|warn)\] (.*)")
+# Steam's frame limit as Gamescope reports it: a longer refresh cycle (to Gamescope's WSI layer
+# without scaling, to MAKO with scaling) or, on panels that support it, a lower display refresh
+CYCLE_RE = re.compile(r"(?:Swapchain received new refresh cycle|MAKO Renderer: Gamescope refresh cycle): ([\d.]+)ms")
+REFRESH_RE = re.compile(r"MAKO Renderer: Gamescope .*?refresh_hz=(\d+)")
+PANEL_HZ = {"lcd": 60, "oled": 90}.get(DECK_MODEL or "", 60)
+
+
+def steam_limit_fps(cycle_ms, refresh_hz, peak_hz) -> int:
+    """The frame rate Steam's frame limit holds the screen to, or 0 when it is off."""
+    panel = max(PANEL_HZ, peak_hz or 0)
+    limit = 0
+    if cycle_ms and cycle_ms > 1.05 * 1000.0 / panel:
+        limit = round(1000.0 / cycle_ms)
+    if refresh_hz and refresh_hz < panel * 0.95:
+        limit = min(limit, refresh_hz) if limit else refresh_hz
+    return limit
 TAIL_BYTES = 256 * 1024
 # Presents per statistics line of the layer: every 2 s at 30 real fps, 1 s at 60.
 STATS_INTERVAL = 60
@@ -760,12 +778,20 @@ class LiveTracker:
         if not c or c["start"] != sess["start"]:
             c = {"start": sess["start"], "layer": False, "swapchain": None, "passthrough": None,
                  "last_stats": None, "prev_stats": None, "stats_seen": 0.0, "problem": None,
-                 "pending_repeat": False, "unpaced": False}
+                 "pending_repeat": False, "unpaced": False, "cycle_ms": None, "refresh": None, "peak": 0}
             self.cache[appid] = c
 
         text = _tail(os.path.join(STATUS_DIR, appid + ".log"))
         stats = []
         for line in text.splitlines():
+            m = CYCLE_RE.search(line)
+            if m:
+                c["cycle_ms"] = float(m.group(1))
+                continue
+            m = REFRESH_RE.search(line)
+            if m:
+                c["refresh"] = int(m.group(1))
+                c["peak"] = max(c["peak"], c["refresh"])
             if LAYER_MARK in line:
                 c["layer"] = True
             if READY_MARK in line:
@@ -810,7 +836,8 @@ class LiveTracker:
                 c["last_stats"] = last
                 c["stats_seen"] = now
 
-        out = {**base, "layer": c["layer"], "problem": c["problem"]}
+        out = {**base, "layer": c["layer"], "problem": c["problem"],
+               "steam_limit": steam_limit_fps(c["cycle_ms"], c["refresh"], c["peak"]), "panel_hz": PANEL_HZ}
         if c["swapchain"]:
             out["resolution"] = f"{c['swapchain']['w']}x{c['swapchain']['h']}"
         last = c["last_stats"]
