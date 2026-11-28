@@ -120,7 +120,21 @@ either.
 
 ### Steam's frame limit and the performance overlay
 
-Leave Steam's frame limit at the refresh rate (60 on the LCD, 90 on the OLED) and set the base frames with the plugin's limit. If Steam's limit is lower than the plugin's, fewer frames reach the screen, but the game keeps running at the plugin's limit. The performance overlay counts after the generated frames (about 60 with a base limit of 30 on the LCD, about 90 with 45 on the OLED). With scaling on, Steam's limit holds the game's real frames instead, because the scaler sits before frame generation.
+**Which frame limit to use**
+
+| You use | Limit with | Steam's frame limit |
+|---|---|---|
+| Scaling only (or nothing) | Steam's frame limit | as you like |
+| Frame generation, with or without scaling | the plugin's limit (*Frame Rate Limit*) | at the refresh rate (60 LCD, 90 OLED) or off |
+| A/B: real frames against frame generation | *Compare* | at the refresh rate or off |
+
+With frame generation, Steam's limit counts the frames on screen, generated ones included, so it would
+cut frame generation instead of holding the real frames. (With scaling on, a lower Steam limit holds the real frames instead, because the scaler sits
+before frame generation – still, use one limit at a time.)
+
+Without scaling, a Steam limit below the plugin's only lets fewer frames reach the screen; the game keeps
+running at the plugin's limit. The performance overlay counts after the generated frames (about 60 with a
+base limit of 30 on the LCD, about 90 with 45 on the OLED).
 
 ## Uninstalling
 
