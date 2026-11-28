@@ -177,6 +177,19 @@ function stripWrapper(opts: string, wrapper: string): string {
   return out;
 }
 
+// Other tools that put frame generation or a MAKO layer into a game: only one per game.
+const OTHER_TOOLS: { match: string; name: string }[] = [
+  { match: "ls-deck-run", name: "LS Deck" },
+  { match: "mako-run", name: "MAKO" },
+  { match: "mako-launch", name: "MAKO" },
+  { match: "lsfg-vk", name: "lsfg-vk" },
+  { match: "~/lsfg", name: "lsfg-vk" },
+];
+
+function otherTool(opts: string): string | null {
+  return OTHER_TOOLS.find((t) => opts.includes(t.match))?.name ?? null;
+}
+
 function addWrapper(opts: string, wrapper: string, appid: string): string {
   const clean = stripWrapper(opts, wrapper);
   const part = `${wrapper} ${appid} %command%`;
@@ -636,6 +649,7 @@ function Content() {
   const [status, setStatus] = useState<LayerStatus | null>(null);
   const [app, setApp] = useState<RunningApp | null>(currentApp());
   const [game, setGame] = useState<GameState | null>(null);
+  const [conflict, setConflict] = useState<string | null>(null);
   const [launchOk, setLaunchOk] = useState(true);
   const [toggling, setToggling] = useState(false);
   const [live, setLive] = useState<Live | null>(null);
@@ -690,10 +704,13 @@ function Content() {
       const g = await getGame(app.appid);
       if (cancelled) return;
       setGame(g);
-      if (g.enabled && status) {
+      setConflict(null);
+      if (status) {
         try {
           const opts = await readLaunchOptions(app.appid, app.shortcut);
-          if (!cancelled) setLaunchOk(hasWrapper(opts, status.wrapper));
+          if (cancelled) return;
+          if (g.enabled) setLaunchOk(hasWrapper(opts, status.wrapper));
+          setConflict(otherTool(opts));
         } catch {
           /* keep the last value */
         }
@@ -794,10 +811,19 @@ function Content() {
               )
             }
             checked={enabled}
-            disabled={!app || !layerReady || toggling || !game}
+            disabled={!app || !layerReady || toggling || !game || (!enabled && !!conflict)}
             onChange={toggleGame}
           />
         </PanelSectionRow>
+        {app && conflict && (
+          <PanelSectionRow>
+            <div style={{ color: TONE_COLOR.yellow }}>
+              {enabled
+                ? `${conflict} is also in this game's launch options. Use only one per game.`
+                : `${conflict} is on for this game. Turn it off there first – only one per game.`}
+            </div>
+          </PanelSectionRow>
+        )}
         {app && game?.enabled && (
           <GameSettings
             deck={status?.deck_model ?? null}
