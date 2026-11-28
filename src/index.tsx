@@ -292,12 +292,37 @@ function describe(live: Live | null, enabled: boolean, launchOk: boolean): { ton
   }
 }
 
+// MAKO's reasons for not scaling, in plain words
+const SCALING_REASON: Record<string, string> = {
+  "gamescope-presentation-target-no-headroom":
+    "the game outputs at the screen's resolution. Lower it in the game's settings; if it already is, try windowed or exclusive fullscreen.",
+  "variable-surface-no-headroom":
+    "the game outputs at the screen's resolution. Lower it in the game's settings; if it already is, try windowed or exclusive fullscreen.",
+  "variable-surface-memory-budget": "not enough graphics memory for the larger image.",
+  "gamescope-presentation-target-unavailable": "the screen size could not be read from Gamescope. Restart the game.",
+  "gamescope-wsi-surface-unproven": "the screen size could not be read from Gamescope. Restart the game.",
+  "application-extent-mismatch": "the game picked its own window size. Try another display mode in the game.",
+  "application-extent-override-no-source-presentation-split":
+    "the game picked its own window size. Try another display mode in the game.",
+  "factor-not-upscaling": "a factor of 1.0 does not scale.",
+  "swapchain-shape-unsupported": "the game's output format is not supported.",
+  "swapchain-format-unsupported": "the game's output format is not supported.",
+  "queue-presentation-unsupported": "the game's output format is not supported.",
+  "queue-commands-unsupported": "the game's output format is not supported.",
+  "process-unsupported": "not supported for this program.",
+};
+
+function scalingReason(reason?: string | null): string {
+  if (!reason) return " – the game may not render with Vulkan.";
+  return `: ${SCALING_REASON[reason] ?? reason}`;
+}
+
 function ScalingLine({ scaling }: { scaling: NonNullable<Live["scaling"]> }) {
   if (!scaling.active) {
     if (scaling.pending) return <div style={{ opacity: 0.8 }}>Scaling: starting…</div>;
     return (
       <div style={{ color: TONE_COLOR.yellow }}>
-        Scaling not active{scaling.reason ? `: ${scaling.reason}` : " – the game may not render with Vulkan."}
+        Scaling not active{scalingReason(scaling.reason)}
       </div>
     );
   }
@@ -331,7 +356,10 @@ function GameLine({ app, live, enabled, launchOk }: { app: RunningApp; live: Liv
         <span>{d.title}</span>
       </div>
       {d.detail && <div style={{ opacity: 0.8 }}>{d.detail}</div>}
-      {enabled && live?.scaling && <ScalingLine scaling={live.scaling} />}
+      {live?.scaling && (enabled || live.scaling.active) && <ScalingLine scaling={live.scaling} />}
+      {!enabled && live?.scaling?.active && (
+        <div style={{ color: TONE_COLOR.yellow }}>Scaling stays active until the game restarts.</div>
+      )}
       {restart && <div style={{ color: TONE_COLOR.yellow }}>Restart the game to apply your changes.</div>}
     </div>
   );
@@ -346,7 +374,7 @@ function limitText(v: number): string {
   return `Limits the game's real (base) frames to ${v} FPS. Frame generation doubles them: ${v} → ${v * 2} FPS on screen. Applies instantly, only while Smooth Frames is on.`;
 }
 
-function LimitControl({ value, fallback, onChange }: { value: number; fallback: number; onChange: (v: number) => void }) {
+function LimitControl({ value, fallback, onChange }: { value: number; fallback: number; onChange: (v: number, slider: boolean) => void }) {
   const [v, setV] = useState(value);
   useEffect(() => setV(value), [value]);
   const enabled = v > 0;
@@ -360,7 +388,7 @@ function LimitControl({ value, fallback, onChange }: { value: number; fallback: 
           onChange={(on) => {
             const next = on ? fallback : 0;
             setV(next);
-            onChange(next);
+            onChange(next, false);
           }}
         />
       </PanelSectionRow>
@@ -377,7 +405,7 @@ function LimitControl({ value, fallback, onChange }: { value: number; fallback: 
             valueSuffix=" FPS"
             onChange={(n) => {
               setV(n);
-              onChange(n);
+              onChange(n, true);
             }}
           />
         </PanelSectionRow>
@@ -397,15 +425,8 @@ function GameSettings({
   onReset: () => void;
   deck: LayerStatus["deck_model"];
 }) {
-  const [p, setP] = useState<Profile>(profile);
+  const [p, set] = useProfileEditor(profile, onChange);
   const [showOptions, setShowOptions] = useState(false);
-  useEffect(() => setP(profile), [profile]);
-  const save = useDebounced<Profile>(onChange, 350);
-  const set = <K extends keyof Profile>(k: K, v: Profile[K]) => {
-    const next = { ...p, [k]: v };
-    setP(next);
-    save(next);
-  };
   // half the built-in refresh rate when the limit is switched back on
   const fallback = deck === "oled" ? 45 : 30;
 
@@ -423,7 +444,7 @@ function GameSettings({
           onChange={(v) => set("fg", v)}
         />
       </PanelSectionRow>
-      {p.fg && <LimitControl value={p.limit} fallback={fallback} onChange={(v) => set("limit", v)} />}
+      {p.fg && <LimitControl value={p.limit} fallback={fallback} onChange={(v, slider) => set("limit", v, slider)} />}
       {p.fg && (
         <PanelSectionRow>
           <ToggleField label="Frame Generation Options" checked={showOptions} onChange={setShowOptions} />
@@ -488,14 +509,7 @@ function formatFactor(hundredths: number): string {
 // Scaling with FSR 1, as in AMD's RSR: the game renders smaller, FSR 1 scales it to the screen
 // before frame generation. Auto fills the screen; Custom uses a factor of 1.0-2.0.
 function ScalingSettings({ profile, onChange }: { profile: Profile; onChange: (p: Profile) => void }) {
-  const [p, setP] = useState<Profile>(profile);
-  useEffect(() => setP(profile), [profile]);
-  const save = useDebounced<Profile>(onChange, 350);
-  const set = <K extends keyof Profile>(k: K, v: Profile[K]) => {
-    const next = { ...p, [k]: v };
-    setP(next);
-    save(next);
-  };
+  const [p, set] = useProfileEditor(profile, onChange);
   const on = p.scaling !== "off";
   const custom = p.scale_mode === "custom";
   return (
@@ -550,7 +564,7 @@ function ScalingSettings({ profile, onChange }: { profile: Profile; onChange: (p
                   { notchIndex: 3, label: "1.75", value: 175 },
                   { notchIndex: 4, label: "2.0", value: 200 },
                 ]}
-                onChange={(n) => set("scale_factor", n)}
+                onChange={(n) => set("scale_factor", n, true)}
               />
             </PanelSectionRow>
           )}
@@ -563,7 +577,7 @@ function ScalingSettings({ profile, onChange }: { profile: Profile; onChange: (p
               step={5}
               showValue={true}
               valueSuffix=" %"
-              onChange={(n) => set("sharpness", n)}
+              onChange={(n) => set("sharpness", n, true)}
             />
           </PanelSectionRow>
         </>
@@ -572,17 +586,43 @@ function ScalingSettings({ profile, onChange }: { profile: Profile; onChange: (p
   );
 }
 
-function useDebounced<T>(fn: (v: T) => void, ms: number) {
-  const t = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const latest = useRef(fn);
-  latest.current = fn;
-  return useCallback(
-    (v: T) => {
-      if (t.current) clearTimeout(t.current);
-      t.current = setTimeout(() => latest.current(v), ms);
+// Local copy of the profile for one section. Dropdowns and toggles save at once, sliders after
+// a short pause; a pending save is sent when the section closes, and the game's saved profile
+// never overwrites a change that is still on its way.
+function useProfileEditor(profile: Profile, onChange: (p: Profile) => void) {
+  const [p, setP] = useState<Profile>(profile);
+  const cur = useRef<Profile>(profile);
+  const pending = useRef(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latest = useRef(onChange);
+  latest.current = onChange;
+  useEffect(() => {
+    if (pending.current) return;
+    cur.current = profile;
+    setP(profile);
+  }, [profile]);
+  const flush = useCallback(() => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    if (!pending.current) return;
+    pending.current = false;
+    latest.current(cur.current);
+  }, []);
+  useEffect(() => flush, [flush]);
+  const patch = useCallback(
+    (changes: Partial<Profile>, slider = false) => {
+      cur.current = { ...cur.current, ...changes };
+      setP(cur.current);
+      pending.current = true;
+      if (timer.current) clearTimeout(timer.current);
+      if (slider) timer.current = setTimeout(flush, 350);
+      else flush();
     },
-    [ms],
+    [flush],
   );
+  const set = <K extends keyof Profile>(k: K, v: Profile[K], slider = false) =>
+    patch({ [k]: v } as Partial<Profile>, slider);
+  return [p, set, patch] as const;
 }
 
 const FG_KEYS: (keyof Profile)[] = ["fg", "search_mode", "performance_mode", "fast_motion", "limit"];
@@ -605,12 +645,22 @@ function Content() {
   // the two sections save independently: each sends only its own keys on top of the latest profile
   const gameRef = useRef<GameState | null>(null);
   gameRef.current = game;
+  // the newest profile, including saves still on their way (two sections can save at once)
+  const sentProfile = useRef<Profile | null>(null);
+  const saveSeq = useRef(0);
   const saveKeys = (keys: (keyof Profile)[]) => async (p: Profile) => {
     const cur = gameRef.current;
     if (!app || !cur) return;
-    const merged = { ...cur.profile } as Record<string, unknown>;
+    const merged = { ...(sentProfile.current ?? cur.profile) } as Record<string, unknown>;
     for (const k of keys) merged[k] = p[k];
-    setGame(await setGameProfile(app.appid, merged as unknown as Profile));
+    sentProfile.current = merged as unknown as Profile;
+    const seq = ++saveSeq.current;
+    try {
+      const g = await setGameProfile(app.appid, merged as unknown as Profile);
+      if (seq === saveSeq.current) setGame(g); // else a newer save is on its way: its answer counts
+    } finally {
+      if (seq === saveSeq.current) sentProfile.current = null;
+    }
   };
 
   const refreshStatus = useCallback(async () => setStatus(await getStatus()), []);
