@@ -26,7 +26,8 @@ interface Profile {
   limit: number;
   // scaling with FSR 1, as in AMD's RSR
   scaling: "off" | "fsr";
-  scale_factor: number; // tenths, 10-20 = 1.0-2.0
+  scale_mode: "auto" | "custom";
+  scale_factor: number; // hundredths, 100-200 = 1.00-2.00
   sharpness: number; // percent
 }
 
@@ -212,6 +213,8 @@ const TONE_COLOR: Record<Tone, string> = {
 
 function describe(live: Live | null, enabled: boolean, launchOk: boolean): { tone: Tone; title: string; detail?: string } {
   if (!live) return { tone: "grey", title: "Loading status…" };
+  if (live.state === "live_off" && enabled && live.scaling?.active)
+    return { tone: "green", title: "Scaling active – frame generation off", detail: "Frame generation switches on instantly while the game runs." };
   if (live.state === "live_off" || (!enabled && live.state !== "no_session" && live.state !== "off"))
     return {
       tone: "grey",
@@ -225,11 +228,11 @@ function describe(live: Live | null, enabled: boolean, launchOk: boolean): { ton
       if (enabled && !launchOk)
         return { tone: "red", title: "Launch option missing", detail: "Turn the toggle off and on again." };
       return enabled
-        ? { tone: "yellow", title: "Enabled – restart required", detail: "Frame generation loads when the game starts. Quit and relaunch it." }
+        ? { tone: "yellow", title: "Enabled – restart required", detail: "Smooth Frames loads when the game starts. Quit and relaunch it." }
         : { tone: "grey", title: "Off" };
     case "off":
       return enabled
-        ? { tone: "yellow", title: "Enabled – restart required", detail: "This session was started without frame generation." }
+        ? { tone: "yellow", title: "Enabled – restart required", detail: "This session was started without Smooth Frames." }
         : { tone: "grey", title: "Off", detail: "Will not load on the next launch." };
     case "scaling_only":
       return { tone: "green", title: "Scaling active – frame generation off" };
@@ -413,8 +416,8 @@ function GameSettings({
           label="Frame Generation"
           description={
             p.fg
-              ? "Doubles the frame rate. Switching it off applies instantly."
-              : "Off – only scaling, if on. Restart the game after switching it on."
+              ? "Doubles the frame rate. Switches instantly while the game runs."
+              : "Off – real frames only. Switches instantly while the game runs."
           }
           checked={p.fg}
           onChange={(v) => set("fg", v)}
@@ -477,8 +480,13 @@ function GameSettings({
   );
 }
 
+// Factor as in Lossless Scaling: 1.0, 1.25, 1.5 …
+function formatFactor(hundredths: number): string {
+  return (hundredths / 100).toFixed(hundredths % 10 === 0 ? 1 : 2);
+}
+
 // Scaling with FSR 1, as in AMD's RSR: the game renders smaller, FSR 1 scales it to the screen
-// before frame generation. Factor as in Lossless Scaling: 1.0-2.0.
+// before frame generation. Auto fills the screen; Custom uses a factor of 1.0-2.0.
 function ScalingSettings({ profile, onChange }: { profile: Profile; onChange: (p: Profile) => void }) {
   const [p, setP] = useState<Profile>(profile);
   useEffect(() => setP(profile), [profile]);
@@ -489,7 +497,7 @@ function ScalingSettings({ profile, onChange }: { profile: Profile; onChange: (p
     save(next);
   };
   const on = p.scaling !== "off";
-  const factor = p.scale_factor / 10;
+  const custom = p.scale_mode === "custom";
   return (
     <>
       <PanelSectionRow>
@@ -497,8 +505,8 @@ function ScalingSettings({ profile, onChange }: { profile: Profile; onChange: (p
           label="Scaling"
           description={
             on
-              ? "The game renders at a lower resolution and FSR 1 scales it to the screen, before frame generation. Restart the game after turning it on or off."
-              : "Off – the game renders at the screen's resolution. Restart the game after turning it on."
+              ? "Lower the resolution in the game's settings: FSR 1 scales it up before frame generation. Restart the game after turning it on or off."
+              : "Off – the game is shown at its own resolution. Restart the game after turning it on."
           }
           rgOptions={[
             { data: "off", label: "Off" },
@@ -511,22 +519,41 @@ function ScalingSettings({ profile, onChange }: { profile: Profile; onChange: (p
       {on && (
         <>
           <PanelSectionRow>
-            <SliderField
-              label={`Factor  ${factor.toFixed(1)}`}
-              description={`The game renders at ${Math.round(1280 / factor)}×${Math.round(800 / factor)} on the Deck's screen. Restart the game after changing it.`}
-              value={p.scale_factor}
-              min={10}
-              max={20}
-              step={1}
-              notchCount={3}
-              notchLabels={[
-                { notchIndex: 0, label: "1.0", value: 10 },
-                { notchIndex: 1, label: "1.5", value: 15 },
-                { notchIndex: 2, label: "2.0", value: 20 },
+            <DropdownItem
+              label="Mode"
+              description={
+                custom
+                  ? "The game's resolution × the factor, at most the screen size. Restart the game after changing it."
+                  : "Scales the game's resolution up to the screen size (at most 2×), keeping its aspect ratio."
+              }
+              rgOptions={[
+                { data: "auto", label: "Auto" },
+                { data: "custom", label: "Custom" },
               ]}
-              onChange={(n) => set("scale_factor", n)}
+              selectedOption={p.scale_mode}
+              onChange={(o) => set("scale_mode", o.data)}
             />
           </PanelSectionRow>
+          {custom && (
+            <PanelSectionRow>
+              <SliderField
+                label={`Factor  ${formatFactor(p.scale_factor)}`}
+                value={p.scale_factor}
+                min={100}
+                max={200}
+                step={5}
+                notchCount={5}
+                notchLabels={[
+                  { notchIndex: 0, label: "1.0", value: 100 },
+                  { notchIndex: 1, label: "1.25", value: 125 },
+                  { notchIndex: 2, label: "1.5", value: 150 },
+                  { notchIndex: 3, label: "1.75", value: 175 },
+                  { notchIndex: 4, label: "2.0", value: 200 },
+                ]}
+                onChange={(n) => set("scale_factor", n)}
+              />
+            </PanelSectionRow>
+          )}
           <PanelSectionRow>
             <SliderField
               label="Sharpness"
@@ -559,7 +586,7 @@ function useDebounced<T>(fn: (v: T) => void, ms: number) {
 }
 
 const FG_KEYS: (keyof Profile)[] = ["fg", "search_mode", "performance_mode", "fast_motion", "limit"];
-const SCALING_KEYS: (keyof Profile)[] = ["scaling", "scale_factor", "sharpness"];
+const SCALING_KEYS: (keyof Profile)[] = ["scaling", "scale_mode", "scale_factor", "sharpness"];
 
 // ---------------------------------------------------------------------------------------------
 // main panel
@@ -736,7 +763,7 @@ function Content() {
           <ScalingSettings profile={game.profile} onChange={saveKeys(SCALING_KEYS)} />
           {!game.profile.fg && game.profile.scaling === "off" && (
             <PanelSectionRow>
-              <div style={{ color: TONE_COLOR.yellow }}>Frame generation and scaling are both off: nothing is active.</div>
+              <div style={{ color: TONE_COLOR.yellow }}>Nothing is active yet: turn on Frame Generation or Scaling.</div>
             </PanelSectionRow>
           )}
         </PanelSection>

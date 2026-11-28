@@ -21,9 +21,10 @@ Resolution, renders the game smaller and scales it up before frame generation.
 ## Features
 
 - **Built around the running game**: start a game, open the Quick Access Menu, flip *Smooth Frames*.
-  The game's name and its live status sit right under the toggle; the frame rate limit and the
-  frame generation options appear once it is on. Every game keeps its own settings; a newly enabled game starts
-  from the device defaults. The plugin writes the Steam launch option for you
+  The game's name and its live status sit right under the toggle. Like a game profile in AMD
+  Software, turning a game on only prepares it: *Frame Generation* and *Scaling* start off and are
+  switched on below. Every game keeps its own settings; a newly enabled game starts from the device
+  defaults. The plugin writes the Steam launch option for you
   (`<wrapper> <appid> %command%`) and keeps any options you already had.
 - **Live status**: reads the layer's own statistics and shows whether frames are really being
   generated (real FPS → output FPS) and plain-language reasons when not (frame rate too low,
@@ -31,8 +32,9 @@ Resolution, renders the game smaller and scales it up before frame generation.
 - **Paced in every game**: the bundled layer carries or safely ignores every structure the
   Vulkan specification (1.4.341) lets a game attach to a present, so generated frames are always
   paced halfway between the real ones. Should a future extension show up, the live status says so.
-- **Switches instantly**: once a game has been started with Smooth Frames on, the toggle and the
-  frame rate limit apply immediately while it runs, so you can compare real frames against frame
+- **Switches instantly**: once a game has been started with Smooth Frames on, *Frame Generation*
+  and the frame rate limit apply immediately while it runs (the layer is loaded and passes frames
+  through untouched while frame generation is off), so you can compare real frames against frame
   generation (A/B) without restarting. Switching Smooth Frames off also lifts its limit; to compare
   at the same base frame rate, set Steam's frame limit to it for the A/B. Only the first activation per game and the frame generation
   options need a restart.
@@ -52,12 +54,14 @@ Resolution, renders the game smaller and scales it up before frame generation.
 - **Frame generation and scaling, each on its own**: under the *Smooth Frames* toggle,
   *Frame Generation* and *Scaling* switch independently: frame generation only, scaling only, or
   both.
-- **Scaling with FSR 1** (*Scaling: Off / FSR*, *Factor* 1.0–2.0, *Sharpness*): like AMD's Radeon
-  Super Resolution, the game renders at a lower resolution (1280×800 ÷ factor, e.g. 853×533 at 1.5)
-  and FSR 1 scales it to the screen in both of its passes, EASU (upscaling) and RCAS (sharpening),
-  **before** frame generation, so the generated frames are made from the full-resolution image.
-  Turning scaling on or off and changing the factor need a game restart; sharpness applies
-  instantly. The live status shows the resolutions, e.g. `Scaling: FSR · 853×533 → 1280×800`.
+- **Scaling with FSR 1** (*Scaling: Off / FSR*, *Mode: Auto / Custom*, *Sharpness*): like AMD's
+  Radeon Super Resolution, you lower the resolution in the game's settings and FSR 1 scales it up
+  in both of its passes, EASU (upscaling) and RCAS (sharpening), **before** frame generation, so
+  the generated frames are made from the full-resolution image. *Auto* scales up to the screen size
+  (at most 2×, aspect ratio kept) and follows resolution changes in the game; *Custom* uses a
+  *Factor* of 1.0–2.0 in 0.05 steps, at most up to the screen size. Turning scaling on or off and
+  changing the mode or factor need a game restart; sharpness applies instantly. The live status
+  shows the resolutions, e.g. `Scaling: FSR · 854×534 → 1280×800`.
 - **Nothing to install separately**: the layer ships with the plugin and is registered under its
   own name (`VK_LAYER_DECKY_SMOOTH_FRAMES`, enabled by `SMOOTH_FRAMES_ENABLE=1`), so an upstream afmf-linux
   installed by other tools never loads alongside it.
@@ -70,8 +74,8 @@ Resolution, renders the game smaller and scales it up before frame generation.
 3. Decky settings → *Developer mode* on → *Developer* → *Install plugin from ZIP* → pick
    `Decky-Smooth-Frames.zip`.
 4. Start a game, open the Quick Access Menu, turn on *Smooth Frames*, then **restart the game** once (the
-   layer is loaded when the game starts). From then on the toggle and the limit switch instantly
-   in that game.
+   layer is loaded when the game starts). Then switch on *Frame Generation* and/or *Scaling*.
+   Frame generation and the limit switch instantly in that game.
 
 ## How it works
 
@@ -129,10 +133,11 @@ stays in place and simply starts games without frame generation.
   are not covered.
 - Colour buffer only (no motion vectors): UI and fast motion can show artifacts. Below 30 real
   FPS afmf-linux pauses frame generation (its default floor; the live status says so).
-- Changes apply at the next game start, except the toggle, the frame rate limit and the
+- Changes apply at the next game start, except *Frame Generation*, the frame rate limit and the
   sharpness.
-- Scaling only works where a game uses the screen's resolution for its window (most full-screen
-  games do). HDR output is scaled in SDR precision.
+- Scaling needs a resolution below the screen's in the game's settings, and Steam's *Game
+  Resolution* (game properties) set to the screen's maximum. HDR output is scaled in SDR
+  precision.
 
 ## Building
 
