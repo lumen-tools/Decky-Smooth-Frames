@@ -35,8 +35,9 @@ Resolution, renders the game smaller and scales it up before frame generation.
 - **Switches instantly**: once a game has been started with Smooth Frames on, *Frame Generation*
   and the frame rate limit apply immediately while it runs (the layer is loaded and passes frames
   through untouched while frame generation is off), so you can compare real frames against frame
-  generation (A/B) without restarting. Switching Smooth Frames off also lifts its limit; to compare
-  at the same base frame rate, set Steam's frame limit to it for the A/B. Only the first activation per game and the frame generation
+  generation (A/B) without restarting. Switching frame generation off also lifts its limit; for an
+  A/B at the same base frame rate use *Compare*: real frames only, still at the limit (e.g. 30 FPS
+  against 30 → 60 with frame generation), off again at the next game start. Only the first activation per game and the frame generation
   options need a restart.
 - **afmf-linux's frame generation options, named after AFMF 2.1 in AMD Software** (collapsed
   under *Frame Generation Options*): Performance Mode (motion estimated at half or full
@@ -119,7 +120,7 @@ either.
 
 ### Steam's frame limit and the performance overlay
 
-Leave Steam's frame limit at the refresh rate (60 on the LCD, 90 on the OLED) and set the base frames with the plugin's limit. If Steam's limit is lower than the plugin's, fewer frames reach the screen, but the game keeps running at the plugin's limit. The performance overlay counts after the generated frames (about 60 with a base limit of 30 on the LCD, about 90 with 45 on the OLED).
+Leave Steam's frame limit at the refresh rate (60 on the LCD, 90 on the OLED) and set the base frames with the plugin's limit. If Steam's limit is lower than the plugin's, fewer frames reach the screen, but the game keeps running at the plugin's limit. The performance overlay counts after the generated frames (about 60 with a base limit of 30 on the LCD, about 90 with 45 on the OLED). With scaling on, Steam's limit holds the game's real frames instead, because the scaler sits before frame generation.
 
 ## Uninstalling
 
@@ -153,7 +154,7 @@ Vulkan headers it needs (1.4.341).
 
 `scripts/build-engine.sh` builds the scaling engine in `bin/engine`: MAKO Renderer 5.0.0 from
 source (64- and 32-bit) with `patches/mako-5.0.0-fsr1.patch`, which replaces MAKO Scaler with
-FSR 1 (EASU + RCAS). It additionally needs Python 3, `g++-multilib` and X11/XCB headers.
+FSR 1 (EASU + RCAS) and makes Steam's frame limit work while scaling. It additionally needs Python 3, `g++-multilib` and X11/XCB headers.
 
 ## License
 

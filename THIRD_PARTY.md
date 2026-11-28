@@ -23,7 +23,9 @@ source by `scripts/build-engine.sh`.
 - License: GPL-3.0-or-later (`bin/engine/licenses/MAKO-LICENSE.md`), with the MAKO project's
   third-party notices (`bin/engine/licenses/MAKO-THIRD_PARTY_NOTICES.md`).
 - Modified by lumen-tools, 2026: MAKO Scaler's reconstruction is replaced by AMD FidelityFX Super
-  Resolution 1 in two passes (EASU, then RCAS). The complete change is
+  Resolution 1 in two passes (EASU, then RCAS); Steam's frame limit is held for the game while MAKO
+  keeps it off Gamescope's WSI layer; and a `frame_generation_compare` setting keeps the base frame
+  rate limit while frame generation is off. The complete change is
   `patches/mako-5.0.0-fsr1.patch` (also shipped as `bin/engine/licenses/mako-5.0.0-fsr1.patch`).
 - Corresponding source: MAKO's tag `render-v5.0.0` (commit
   `61f9dc4dca37bdd46bf3c7d0c833ee5301bc8e9b`) plus that patch; `scripts/build-engine.sh` builds

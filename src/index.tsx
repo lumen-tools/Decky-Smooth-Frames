@@ -43,6 +43,8 @@ interface GameState {
   appid: string;
   enabled: boolean;
   profile: Profile;
+  // Compare (A/B) is on for the running session
+  compare: boolean;
 }
 
 interface GameEntry {
@@ -66,6 +68,7 @@ type LiveState =
   | "stale"
   | "repeating"
   | "live_off"
+  | "compare"
   | "unpaced"
   | "scaling_only"
   | "error";
@@ -101,6 +104,7 @@ const getGame = callable<[string], GameState>("get_game");
 const setGameEnabled = callable<[string, string, boolean], GameState>("set_game_enabled");
 const setGameProfile = callable<[string, Profile], GameState>("set_game_profile");
 const resetGameProfile = callable<[string], GameState>("reset_game_profile");
+const setCompare = callable<[string, boolean], GameState>("set_compare");
 const forgetGame = callable<[string], boolean>("forget_game");
 const listGames = callable<[], GameEntry[]>("list_games");
 const getLaunchMigration = callable<[], { needed: boolean; old_wrapper_name: string; appids: string[] }>(
@@ -249,6 +253,12 @@ function describe(live: Live | null, enabled: boolean, launchOk: boolean): { ton
         : { tone: "grey", title: "Off", detail: "Will not load on the next launch." };
     case "scaling_only":
       return { tone: "green", title: "Scaling active – frame generation off" };
+    case "compare":
+      return {
+        tone: "blue",
+        title: "Compare: real frames only",
+        detail: `${live.real_fps} real FPS, still limited to ${live.limit} FPS. Switch Compare off to see frame generation again.`,
+      };
     case "no_live":
       return { tone: "blue", title: "Loaded", detail: "No statistics from the layer for this session." };
     case "starting":
@@ -432,11 +442,17 @@ function GameSettings({
   onChange,
   onReset,
   deck,
+  compare,
+  running,
+  onCompare,
 }: {
   profile: Profile;
   onChange: (p: Profile) => void;
   onReset: () => void;
   deck: LayerStatus["deck_model"];
+  compare: boolean;
+  running: boolean;
+  onCompare: (on: boolean) => void;
 }) {
   const [p, set] = useProfileEditor(profile, onChange);
   const [showOptions, setShowOptions] = useState(false);
@@ -458,6 +474,25 @@ function GameSettings({
         />
       </PanelSectionRow>
       {p.fg && <LimitControl value={p.limit} fallback={fallback} onChange={(v, slider) => set("limit", v, slider)} />}
+      {p.fg && (
+        <PanelSectionRow>
+          <ToggleField
+            label="Compare"
+            description={
+              p.limit <= 0
+                ? "Needs a frame rate limit, so real frames and frame generation run at the same base frame rate."
+                : !running
+                  ? "A/B while the game runs: real frames only, still limited to the frame rate limit."
+                  : compare
+                    ? `Real frames only at ${p.limit} FPS. Switch off for frame generation: ${p.limit} → ${p.limit * 2} FPS.`
+                    : `Real frames only, still limited to ${p.limit} FPS. Off again at the next game start.`
+            }
+            checked={compare && p.limit > 0}
+            disabled={p.limit <= 0 || (!running && !compare)}
+            onChange={onCompare}
+          />
+        </PanelSectionRow>
+      )}
       {p.fg && (
         <PanelSectionRow>
           <ToggleField label="Frame Generation Options" checked={showOptions} onChange={setShowOptions} />
@@ -830,6 +865,16 @@ function Content() {
             profile={game.profile}
             onChange={saveKeys(FG_KEYS)}
             onReset={async () => setGame(await resetGameProfile(app.appid))}
+            compare={game.compare}
+            running={!!live && !["no_session", "off", "error"].includes(live.state)}
+            onCompare={async (on) => {
+              try {
+                setGame(await setCompare(app.appid, on));
+                setTimeout(async () => setLive(await getLiveStatus(app.appid)), 400);
+              } catch (e) {
+                toaster.toast({ title: "Smooth Frames", body: String(e) });
+              }
+            }}
           />
         )}
       </PanelSection>

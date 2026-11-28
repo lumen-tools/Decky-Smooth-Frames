@@ -213,6 +213,8 @@ def profile_to_env(profile: dict, appid: str, enabled: bool = True) -> str:
         f"AFMF_STATS_INTERVAL={STATS_INTERVAL}",
         "SMOOTH_FRAMES_STATUS=1",
         f"SMOOTH_FRAMES_LIMIT={p['limit']}",
+        # written to the control file at each launch: a new session never starts in Compare
+        f"SMOOTH_FRAMES_CONTROL={'1 ' + str(p['limit']) if p['fg'] else '0 0'}",
         # re-read by the layer while the game runs: the toggle and the limit apply at once
         f"AFMF_CONTROL_FILE={os.path.join(CONTROL_DIR, appid)}",
     ]
@@ -266,6 +268,7 @@ f="$ENV_DIR/$appid.env"
 status=0
 limit=0
 scale=0
+control=
 if [ -f "$f" ]; then
   while IFS='=' read -r k v || [ -n "$k" ]; do
     case "$k" in
@@ -273,6 +276,7 @@ if [ -f "$f" ]; then
       SMOOTH_FRAMES_STATUS) status="$v" ;;
       SMOOTH_FRAMES_LIMIT) limit="$v" ;;
       SMOOTH_FRAMES_SCALING) scale="$v" ;;
+      SMOOTH_FRAMES_CONTROL) control="$v" ;;
     esac
   done < "$f"
 fi
@@ -281,6 +285,11 @@ on=0
 [ "${SMOOTH_FRAMES_ENABLE:-0}" = 1 ] && [ "${SMOOTH_FRAMES_DISABLE:-0}" != 1 ] && on=1
 
 case "$limit" in ''|*[!0-9]*) limit=0 ;; esac
+case "$control" in '0 0'|'1 '[0-9]*) ;; *) control='' ;; esac
+# a new session starts from the saved settings, never in Compare
+if [ "$on" = 1 ] && [ -n "$control" ] && [ -n "${AFMF_CONTROL_FILE:-}" ]; then
+  printf '%s\n' "$control" > "$AFMF_CONTROL_FILE.tmp" 2>/dev/null && mv -f "$AFMF_CONTROL_FILE.tmp" "$AFMF_CONTROL_FILE"
+fi
 [ "$on" = 1 ] || limit=0
 if [ "$on" = 1 ]; then
   # the layer keeps its minimum-fps floor 15 % under this limit, also when it changes live
@@ -344,6 +353,16 @@ class Store:
     def __init__(self):
         self.data = {"games": {}}
         self.migrated_from_old_name = False
+        # Compare (A/B): real frames only at the same limit, for the running session only
+        self.compare = {}  # appid -> session start
+
+    def compare_active(self, appid: str) -> bool:
+        start = self.compare.get(appid)
+        g = self.data["games"].get(appid)
+        if not start or not g or not (g["enabled"] and g["profile"]["fg"] and g["profile"]["limit"] > 0):
+            return False
+        sess = _read_session(appid)
+        return bool(sess and sess["start"] == start and _pid_is_session(sess["pid"], appid))
 
     def load(self):
         path = SETTINGS_PATH
@@ -405,7 +424,11 @@ class Store:
         for appid, g in self.data["games"].items():
             # the limit belongs to frame generation: switched off, the game runs untouched
             on = g["enabled"] and g["profile"]["fg"]
-            control = f"1 {g['profile']['limit']}\n" if on else "0 0\n"
+            if on and self.compare_active(appid):
+                # Compare: no generated frames, the limit stays
+                control = f"0 {g['profile']['limit']}\n"
+            else:
+                control = f"1 {g['profile']['limit']}\n" if on else "0 0\n"
             path = os.path.join(CONTROL_DIR, appid)
             try:
                 with open(path, "r") as fh:
@@ -713,7 +736,7 @@ class LiveTracker:
     def __init__(self):
         self.cache = {}
 
-    def status(self, appid: str) -> dict:
+    def status(self, appid: str, compare: bool = False) -> dict:
         now = time.time()
         sess = _read_session(appid)
         if not sess or not _pid_is_session(sess["pid"], appid):
@@ -727,7 +750,7 @@ class LiveTracker:
         min_fps = floor_for(limit)
         if not sess["on"]:
             return {**base, "state": "scaling_only" if sess["scaling"] else "off"}
-        if ctrl and not ctrl[0]:
+        if ctrl and not ctrl[0] and not (compare and ctrl[1] > 0):
             # layer loaded, generation switched off from the plugin while the game runs
             return {**base, "state": "live_off"}
         if not sess["status"]:
@@ -818,6 +841,8 @@ class LiveTracker:
         stale_after = max(5.0, 2.5 * STATS_INTERVAL / max(real, 1))
         if now - c["stats_seen"] > stale_after:
             return {**out, "state": "stale"}
+        if compare and ctrl and not ctrl[0]:
+            return {**out, "state": "compare", "output_fps": real, "generated_pct": 0}
         if c["swapchain"] and c["swapchain"].get("repeat") and c["swapchain"]["handle"] == last["handle"]:
             return {**out, "state": "repeating"}
         if c["unpaced"] and ratio >= 0.05:
@@ -906,7 +931,24 @@ class Plugin:
             "appid": appid,
             "enabled": bool(g and g["enabled"]),
             "profile": self.store.effective_profile(appid),
+            "compare": self.store.compare_active(appid),
         }
+
+    async def set_compare(self, appid, on: bool) -> dict:
+        """Compare (A/B): real frames only at the frame rate limit, for the running session."""
+        appid = valid_appid(appid)
+        if on:
+            g = self.store.data["games"].get(appid)
+            sess = _read_session(appid)
+            if not g or not g["enabled"] or not g["profile"]["fg"] or g["profile"]["limit"] <= 0:
+                raise ValueError("Compare needs frame generation and a frame rate limit")
+            if not sess or not _pid_is_session(sess["pid"], appid) or not sess["on"]:
+                raise ValueError("start the game with Smooth Frames first")
+            self.store.compare[appid] = sess["start"]
+        else:
+            self.store.compare.pop(appid, None)
+        await self._run(self.store.write_env_files)
+        return self._game_view(appid)
 
     async def get_game(self, appid) -> dict:
         return self._game_view(valid_appid(appid))
@@ -918,6 +960,8 @@ class Plugin:
         )
         g["name"] = str(name or g["name"])[:200]
         g["enabled"] = bool(enabled)
+        if not g["enabled"]:
+            self.store.compare.pop(appid, None)
         await self._run(self.store.save)
         return self._game_view(appid)
 
@@ -933,6 +977,8 @@ class Plugin:
             if any(new[k] != g["profile"][k] for k in RESTART_KEYS):
                 g["changed"] = time.time()
             g["profile"] = new
+            if not new["fg"] or new["limit"] <= 0:
+                self.store.compare.pop(appid, None)  # nothing left to compare against
             await self._run(self.store.save)
         return self._game_view(appid)
 
@@ -960,7 +1006,7 @@ class Plugin:
     async def get_live_status(self, appid) -> dict:
         appid = valid_appid(appid)
         try:
-            st = await self._run(self.live.status, appid)
+            st = await self._run(self.live.status, appid, self.store.compare_active(appid))
             g = self.store.data["games"].get(appid)
             # settings changed after this session started: the running game still has the old ones
             if st.get("state") not in ("no_session", "error") and g and g["changed"] > st.get("start", 0) + 1:  # start has 1 s resolution
