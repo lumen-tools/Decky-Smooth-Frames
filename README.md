@@ -6,11 +6,14 @@ The interpolation itself is done by the open-source
 [afmf-linux](https://github.com/serialexperimentslainnnn/afmf-linux) Vulkan layer. The plugin ships
 its own build of it with two additions, a **base frame rate limiter** (the counterpart of Radeon
 Chill next to AFMF on Windows) and **instant switching** while a game runs, turns it on per game
-from the Quick Access Menu and shows whether it is really generating frames.
+from the Quick Access Menu and shows whether it is really generating frames. Optional **scaling
+with AMD FidelityFX Super Resolution 1 (FSR 1)**, the algorithm behind AMD's Radeon Super
+Resolution, renders the game smaller and scales it up before frame generation.
 
-> **Not affiliated with or endorsed by AMD, NVIDIA or Valve.** It is not AMD's AFMF: afmf-linux is an
-> independent implementation of the same idea. "AMD", "Fluid Motion Frames", "Steam" and
-> "Steam Deck" are trademarks of their owners. afmf-linux is a community project, too, and the
+> **Not affiliated with or endorsed by AMD, NVIDIA, Valve or the MAKO project.** It is not AMD's AFMF
+> or RSR: afmf-linux is an independent implementation of the same idea, and scaling uses AMD's
+> open-source FSR 1 shaders in a modified MAKO Renderer layer. "AMD", "FidelityFX", "FSR",
+> "Fluid Motion Frames", "Radeon", "Steam" and "Steam Deck" are trademarks of their owners. afmf-linux is a community project, too, and the
 > Steam Deck (RDNA2) is not officially tested by it yet.
 
 **Tested on:** Steam Deck LCD.
@@ -46,6 +49,15 @@ from the Quick Access Menu and shows whether it is really generating frames.
   present, like a driver limiter does. afmf-linux's minimum frame rate follows the limit (15 %
   below it), so a game held at its limit keeps generating frames. The limit only applies while
   Smooth Frames is on.
+- **Frame generation and scaling, each on its own**: under the *Smooth Frames* toggle,
+  *Frame Generation* and *Scaling* switch independently: frame generation only, scaling only, or
+  both.
+- **Scaling with FSR 1** (*Scaling: Off / FSR*, *Factor* 1.0–2.0, *Sharpness*): like AMD's Radeon
+  Super Resolution, the game renders at a lower resolution (1280×800 ÷ factor, e.g. 853×533 at 1.5)
+  and FSR 1 scales it to the screen in both of its passes, EASU (upscaling) and RCAS (sharpening),
+  **before** frame generation, so the generated frames are made from the full-resolution image.
+  Turning scaling on or off and changing the factor need a game restart; sharpness applies
+  instantly. The live status shows the resolutions, e.g. `Scaling: FSR · 853×533 → 1280×800`.
 - **Nothing to install separately**: the layer ships with the plugin and is registered under its
   own name (`VK_LAYER_DECKY_SMOOTH_FRAMES`, enabled by `SMOOTH_FRAMES_ENABLE=1`), so an upstream afmf-linux
   installed by other tools never loads alongside it.
@@ -72,7 +84,16 @@ Steam launch option:  /home/deck/.local/share/decky-smooth-frames/smooth-frames-
                          ├─ sets AFMF_GAMESCOPE=1 when the game runs under Gamescope
                          ├─ writes a session marker + the layer's log for the live status
                          └─ exec %command%  →  afmf-linux (Vulkan implicit layer) interpolates
+
+With scaling on, the wrapper starts the game through MAKO's launcher instead:
+                         exec engine/bin/mako-launch %command%
+                           game → MAKO Renderer layer (FSR 1) → afmf-linux (frame generation) → screen
 ```
+
+MAKO's launcher limits the implicit layer search to its own layer, so with scaling on, afmf-linux is
+added as an explicit layer (`VK_INSTANCE_LAYERS`) right after it. MAKO's own frame generation is
+never set up (`frame_generation_provisioned = false`); its configuration lives in
+`~/.local/share/decky-smooth-frames/mako/conf.toml`.
 
 The layer manifest only activates with `SMOOTH_FRAMES_ENABLE=1`, so nothing else on the system is
 affected. Turning a game off writes `SMOOTH_FRAMES_DISABLE=1` and removes the launch option.
@@ -108,7 +129,10 @@ stays in place and simply starts games without frame generation.
   are not covered.
 - Colour buffer only (no motion vectors): UI and fast motion can show artifacts. Below 30 real
   FPS afmf-linux pauses frame generation (its default floor; the live status says so).
-- Changes apply at the next game start.
+- Changes apply at the next game start, except the toggle, the frame rate limit and the
+  sharpness.
+- Scaling only works where a game uses the screen's resolution for its window (most full-screen
+  games do). HDR output is scaled in SDR precision.
 
 ## Building
 
@@ -122,7 +146,13 @@ Vulkan headers it needs (1.4.341).
 `scripts/build-layer.sh` alone builds `bin/libafmf-linux.so`: afmf-linux 1.3.1 with
 `patches/afmf-linux-1.3.1-smooth-frames.patch` applied.
 
+`scripts/build-engine.sh` builds the scaling engine in `bin/engine`: MAKO Renderer 5.0.0 from
+source (64- and 32-bit) with `patches/mako-5.0.0-fsr1.patch`, which replaces MAKO Scaler with
+FSR 1 (EASU + RCAS). It additionally needs Python 3, `g++-multilib` and X11/XCB headers.
+
 ## License
 
-BSD-3-Clause (see `LICENSE`), based on the Decky plugin template. Third-party notices in
-`THIRD_PARTY.md`.
+The plugin's own code is BSD-3-Clause (see `LICENSE`), based on the Decky plugin template. The
+bundled scaling engine (`bin/engine`) is a modified MAKO Renderer and stays under
+**GPL-3.0-or-later**; its source is MAKO's `render-v5.0.0` tag plus `patches/mako-5.0.0-fsr1.patch`
+in this repository. Third-party notices in `THIRD_PARTY.md`.

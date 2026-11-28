@@ -18,11 +18,16 @@ import { MdSlowMotionVideo } from "react-icons/md";
 
 // afmf-linux's three options, named after AFMF 2.1 in AMD Software
 interface Profile {
+  fg: boolean;
   search_mode: "auto" | "standard" | "high";
   performance_mode: "auto" | "quality" | "performance";
   fast_motion: "repeat" | "blend";
   // base frame rate limit (0 = off)
   limit: number;
+  // scaling with FSR 1, as in AMD's RSR
+  scaling: "off" | "fsr";
+  scale_factor: number; // tenths, 10-20 = 1.0-2.0
+  sharpness: number; // percent
 }
 
 interface LayerStatus {
@@ -61,6 +66,7 @@ type LiveState =
   | "repeating"
   | "live_off"
   | "unpaced"
+  | "scaling_only"
   | "error";
 
 interface Live {
@@ -78,6 +84,14 @@ interface Live {
   min_fps?: number;
   limit?: number;
   restart_needed?: boolean;
+  scaling?: {
+    active: boolean;
+    pending?: boolean;
+    method?: string;
+    source?: number[];
+    output?: number[];
+    reason?: string | null;
+  };
 }
 
 const getStatus = callable<[], LayerStatus>("get_status");
@@ -201,7 +215,7 @@ function describe(live: Live | null, enabled: boolean, launchOk: boolean): { ton
   if (live.state === "live_off" || (!enabled && live.state !== "no_session" && live.state !== "off"))
     return {
       tone: "grey",
-      title: "Off",
+      title: enabled ? "Frame generation off" : "Off",
       detail: "Real frames only, no frame limit. Turn it back on to compare – it switches instantly while the game runs.",
     };
   const fps =
@@ -217,6 +231,8 @@ function describe(live: Live | null, enabled: boolean, launchOk: boolean): { ton
       return enabled
         ? { tone: "yellow", title: "Enabled – restart required", detail: "This session was started without frame generation." }
         : { tone: "grey", title: "Off", detail: "Will not load on the next launch." };
+    case "scaling_only":
+      return { tone: "green", title: "Scaling active – frame generation off" };
     case "no_live":
       return { tone: "blue", title: "Loaded", detail: "No statistics from the layer for this session." };
     case "starting":
@@ -273,6 +289,22 @@ function describe(live: Live | null, enabled: boolean, launchOk: boolean): { ton
   }
 }
 
+function ScalingLine({ scaling }: { scaling: NonNullable<Live["scaling"]> }) {
+  if (!scaling.active) {
+    if (scaling.pending) return <div style={{ opacity: 0.8 }}>Scaling: starting…</div>;
+    return (
+      <div style={{ color: TONE_COLOR.yellow }}>
+        Scaling not active{scaling.reason ? `: ${scaling.reason}` : " – the game may not render with Vulkan."}
+      </div>
+    );
+  }
+  const size =
+    scaling.source?.[0] && scaling.output?.[0]
+      ? ` · ${scaling.source[0]}×${scaling.source[1]} → ${scaling.output[0]}×${scaling.output[1]}`
+      : "";
+  return <div style={{ opacity: 0.8 }}>Scaling: FSR{size}</div>;
+}
+
 function GameLine({ app, live, enabled, launchOk }: { app: RunningApp; live: Live | null; enabled: boolean; launchOk: boolean }) {
   const d = describe(live, enabled, launchOk);
   const restart = enabled && live?.restart_needed && live.state !== "no_session" && live.state !== "off";
@@ -296,6 +328,7 @@ function GameLine({ app, live, enabled, launchOk }: { app: RunningApp; live: Liv
         <span>{d.title}</span>
       </div>
       {d.detail && <div style={{ opacity: 0.8 }}>{d.detail}</div>}
+      {enabled && live?.scaling && <ScalingLine scaling={live.scaling} />}
       {restart && <div style={{ color: TONE_COLOR.yellow }}>Restart the game to apply your changes.</div>}
     </div>
   );
@@ -375,11 +408,25 @@ function GameSettings({
 
   return (
     <>
-      <LimitControl value={p.limit} fallback={fallback} onChange={(v) => set("limit", v)} />
       <PanelSectionRow>
-        <ToggleField label="Frame Generation Options" checked={showOptions} onChange={setShowOptions} />
+        <ToggleField
+          label="Frame Generation"
+          description={
+            p.fg
+              ? "Doubles the frame rate. Switching it off applies instantly."
+              : "Off – only scaling, if on. Restart the game after switching it on."
+          }
+          checked={p.fg}
+          onChange={(v) => set("fg", v)}
+        />
       </PanelSectionRow>
-      {showOptions && (
+      {p.fg && <LimitControl value={p.limit} fallback={fallback} onChange={(v) => set("limit", v)} />}
+      {p.fg && (
+        <PanelSectionRow>
+          <ToggleField label="Frame Generation Options" checked={showOptions} onChange={setShowOptions} />
+        </PanelSectionRow>
+      )}
+      {p.fg && showOptions && (
         <>
           <PanelSectionRow>
             <DropdownItem
@@ -430,6 +477,74 @@ function GameSettings({
   );
 }
 
+// Scaling with FSR 1, as in AMD's RSR: the game renders smaller, FSR 1 scales it to the screen
+// before frame generation. Factor as in Lossless Scaling: 1.0-2.0.
+function ScalingSettings({ profile, onChange }: { profile: Profile; onChange: (p: Profile) => void }) {
+  const [p, setP] = useState<Profile>(profile);
+  useEffect(() => setP(profile), [profile]);
+  const save = useDebounced<Profile>(onChange, 350);
+  const set = <K extends keyof Profile>(k: K, v: Profile[K]) => {
+    const next = { ...p, [k]: v };
+    setP(next);
+    save(next);
+  };
+  const on = p.scaling !== "off";
+  const factor = p.scale_factor / 10;
+  return (
+    <>
+      <PanelSectionRow>
+        <DropdownItem
+          label="Scaling"
+          description={
+            on
+              ? "The game renders at a lower resolution and FSR 1 scales it to the screen, before frame generation. Restart the game after turning it on or off."
+              : "Off – the game renders at the screen's resolution. Restart the game after turning it on."
+          }
+          rgOptions={[
+            { data: "off", label: "Off" },
+            { data: "fsr", label: "FSR" },
+          ]}
+          selectedOption={p.scaling}
+          onChange={(o) => set("scaling", o.data)}
+        />
+      </PanelSectionRow>
+      {on && (
+        <>
+          <PanelSectionRow>
+            <SliderField
+              label={`Factor  ${factor.toFixed(1)}`}
+              description={`The game renders at ${Math.round(1280 / factor)}×${Math.round(800 / factor)} on the Deck's screen. Restart the game after changing it.`}
+              value={p.scale_factor}
+              min={10}
+              max={20}
+              step={1}
+              notchCount={3}
+              notchLabels={[
+                { notchIndex: 0, label: "1.0", value: 10 },
+                { notchIndex: 1, label: "1.5", value: 15 },
+                { notchIndex: 2, label: "2.0", value: 20 },
+              ]}
+              onChange={(n) => set("scale_factor", n)}
+            />
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <SliderField
+              label="Sharpness"
+              value={p.sharpness}
+              min={0}
+              max={100}
+              step={5}
+              showValue={true}
+              valueSuffix=" %"
+              onChange={(n) => set("sharpness", n)}
+            />
+          </PanelSectionRow>
+        </>
+      )}
+    </>
+  );
+}
+
 function useDebounced<T>(fn: (v: T) => void, ms: number) {
   const t = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latest = useRef(fn);
@@ -442,6 +557,9 @@ function useDebounced<T>(fn: (v: T) => void, ms: number) {
     [ms],
   );
 }
+
+const FG_KEYS: (keyof Profile)[] = ["fg", "search_mode", "performance_mode", "fast_motion", "limit"];
+const SCALING_KEYS: (keyof Profile)[] = ["scaling", "scale_factor", "sharpness"];
 
 // ---------------------------------------------------------------------------------------------
 // main panel
@@ -457,6 +575,16 @@ function Content() {
   const [games, setGames] = useState<GameEntry[]>([]);
   const enabledCount = games.filter((g) => g.enabled).length;
   const [cleaning, setCleaning] = useState(false);
+  // the two sections save independently: each sends only its own keys on top of the latest profile
+  const gameRef = useRef<GameState | null>(null);
+  gameRef.current = game;
+  const saveKeys = (keys: (keyof Profile)[]) => async (p: Profile) => {
+    const cur = gameRef.current;
+    if (!app || !cur) return;
+    const merged = { ...cur.profile } as Record<string, unknown>;
+    for (const k of keys) merged[k] = p[k];
+    setGame(await setGameProfile(app.appid, merged as unknown as Profile));
+  };
 
   const refreshStatus = useCallback(async () => setStatus(await getStatus()), []);
   const refreshGames = useCallback(async () => setGames(await listGames()), []);
@@ -597,11 +725,22 @@ function Content() {
           <GameSettings
             deck={status?.deck_model ?? null}
             profile={game.profile}
-            onChange={async (p) => setGame(await setGameProfile(app.appid, p))}
+            onChange={saveKeys(FG_KEYS)}
             onReset={async () => setGame(await resetGameProfile(app.appid))}
           />
         )}
       </PanelSection>
+
+      {app && game?.enabled && (
+        <PanelSection title="Scaling">
+          <ScalingSettings profile={game.profile} onChange={saveKeys(SCALING_KEYS)} />
+          {!game.profile.fg && game.profile.scaling === "off" && (
+            <PanelSectionRow>
+              <div style={{ color: TONE_COLOR.yellow }}>Frame generation and scaling are both off: nothing is active.</div>
+            </PanelSectionRow>
+          )}
+        </PanelSection>
+      )}
 
       {enabledCount > 0 && (
         <PanelSection>

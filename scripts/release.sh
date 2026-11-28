@@ -1,11 +1,12 @@
 #!/bin/sh
 # Builds release/Decky-Smooth-Frames.zip, the file to install with Decky ("Install plugin from ZIP").
-# Needs everything scripts/build-layer.sh needs, plus Node.js and pnpm.
+# Needs everything scripts/build-layer.sh and scripts/build-engine.sh need, plus Node.js and pnpm.
 set -eu
 here="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$here"
 
 ./scripts/build-layer.sh
+./scripts/build-engine.sh
 pnpm install --frozen-lockfile
 pnpm run build
 
