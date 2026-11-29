@@ -178,8 +178,8 @@ FSR 1 (EASU + RCAS) and makes Steam's frame limit work while scaling. It additio
   PancakeTAS's [lsfg-vk](https://github.com/PancakeTAS/lsfg-vk) – the scaling engine (GPL-3.0-or-later)
 - AMD FidelityFX Super Resolution 1 and FidelityFX Optical Flow – Advanced Micro Devices, Inc. (MIT)
 - [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader), its plugin template and
-  `@decky/api` – Steam Deck Homebrew
-- [React Icons](https://github.com/react-icons/react-icons) with Google's Material Design icons
+  `@decky/api` – Steam Deck Homebrew (BSD-3-Clause, LGPL-2.1)
+- [React Icons](https://github.com/react-icons/react-icons) (MIT) with Google's Material Design icons (Apache-2.0)
 
 ## License
 
