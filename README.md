@@ -171,9 +171,19 @@ Vulkan headers it needs (1.4.341).
 source (64- and 32-bit) with `patches/mako-5.0.0-fsr1.patch`, which replaces MAKO Scaler with
 FSR 1 (EASU + RCAS) and makes Steam's frame limit work while scaling. It additionally needs Python 3, `g++-multilib` and X11/XCB headers.
 
+## Credits
+
+- [afmf-linux](https://github.com/serialexperimentslainnnn/afmf-linux) by Lain – the frame generation layer (MIT)
+- [MAKO Renderer](https://github.com/eugeniosegala/MAKO) by Eugenio Segala and contributors, built on
+  PancakeTAS's [lsfg-vk](https://github.com/PancakeTAS/lsfg-vk) – the scaling engine (GPL-3.0-or-later)
+- AMD FidelityFX Super Resolution 1 and FidelityFX Optical Flow – Advanced Micro Devices, Inc. (MIT)
+- [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader), its plugin template and
+  `@decky/api` – Steam Deck Homebrew
+- [React Icons](https://github.com/react-icons/react-icons) with Google's Material Design icons
+
 ## License
 
 The plugin's own code is BSD-3-Clause (see `LICENSE`), based on the Decky plugin template. The
 bundled scaling engine (`bin/engine`) is a modified MAKO Renderer and stays under
 **GPL-3.0-or-later**; its source is MAKO's `render-v5.0.0` tag plus `patches/mako-5.0.0-fsr1.patch`
-in this repository. Third-party notices in `THIRD_PARTY.md`.
+in this repository. Third-party notices in [THIRD_PARTY.md](THIRD_PARTY.md), licence texts in `licenses/`.

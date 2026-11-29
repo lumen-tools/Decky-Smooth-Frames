@@ -33,6 +33,10 @@ source by `scripts/build-engine.sh`.
   it. `mako-launch` and the layer manifests are taken unmodified from the release archive
   `MAKO-Renderer-v5.0.0-linux.tar.xz`
   (SHA-256 `c59eda9681aab614474fc74a99194fe6445190fcea500eed89367e09b299fb9f`).
+- MAKO Renderer descends from PancakeTAS's lsfg-vk version 2 (GPL-3.0-or-later,
+  https://github.com/PancakeTAS/lsfg-vk); the copyright in those parts remains with the lsfg-vk
+  authors. MAKO's notices list all incorporated work (lsfg-vk, toml++, a UTF-8 decoder by Bjoern
+  Hoehrmann, Steam Deck Homebrew components) in `bin/engine/licenses/MAKO-LICENSE.md`.
 - Only scaling is used; MAKO's own frame generation, its Lossless Scaling support and its user
   interface are not part of this plugin.
 
@@ -45,10 +49,21 @@ affiliated with or endorsed by AMD.
 
 ## Decky plugin template
 
-BSD 3-Clause License, Copyright (c) 2022-2024 Steam Deck Homebrew.
+The plugin started from Steam Deck Homebrew's decky-plugin-template
+(https://github.com/SteamDeckHomebrew/decky-plugin-template; `decky.pyi`, the build setup):
+BSD 3-Clause License, Copyright (c) 2022-2024, Steam Deck Homebrew. The notice is kept in `LICENSE`.
 
-## Libraries in the frontend bundle
+## Frontend (`dist/index.js`)
 
-- @decky/api, @decky/ui: LGPL-2.1 (linked as libraries)
-- react-icons: MIT
-- tslib: 0BSD
+Built with the Decky plugin tooling. Parts of two libraries are bundled into the unminified
+`dist/index.js`; their licence texts ship in `licenses/`:
+
+- **@decky/api** (Steam Deck Homebrew), the small loader interface: GNU Lesser General Public
+  License 2.1 (`licenses/LGPL-2.1.txt`). Source: https://github.com/SteamDeckHomebrew/loader-api.
+  It is bundled unmodified and can be replaced in the readable bundle.
+- **React Icons** (Copyright 2018 kamijin_fanta), MIT License (`licenses/react-icons-LICENSE.txt`).
+  Source: https://github.com/react-icons/react-icons.
+- The icon **`MdSlowMotionVideo`** is from Google's **Material Design icons**, Copyright Google LLC, Apache
+  License 2.0 (`licenses/Apache-2.0.txt`). Source: https://github.com/google/material-design-icons.
+
+**@decky/ui** is not bundled: Decky Loader provides it at runtime.
