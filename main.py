@@ -142,24 +142,47 @@ def steam_install_dir(appid):
     return None
 
 
-def has_anti_cheat(appid):
-    """True if the game's folder (up to 3 levels deep) holds files of a known anti-cheat."""
+# A game's own frame generation, shipped as DLLs next to the game: under Proton it shows real and
+# generated frames itself, so a limiter outside the game (Steadyframe, Steam's) holds the frames on
+# screen, not the real ones. The plugins then point to the game's own frame limit.
+FRAME_GENERATION_FILES = {
+    "amd_fidelityfx_dx12.dll": "fsr", "amd_fidelityfx_loader_dx12.dll": "fsr",
+    "amd_fidelityfx_framegeneration_dx12.dll": "fsr", "ffx_frameinterpolation_x64.dll": "fsr",
+    "ffx_fsr3_x64.dll": "fsr", "amd_fidelityfx_vk.dll": "fsr", "libxess_fg.dll": "xess",
+}
+
+
+def _scan_game(appid):
+    """Anti-cheat and frame generation files in the game's folder (up to 3 levels deep), once a minute."""
     appid = str(appid)
     hit = _anti_cheat_cache.get(appid)
-    if hit and time.time() - hit[1] < 60:  # looked up at most once a minute per game
+    if hit and time.time() - hit[1] < 60:
         return hit[0]
-    found = False
+    found = {"anti_cheat": False, "frame_generation": ""}
     top = steam_install_dir(appid)
     if top:
         base = top.rstrip(os.sep).count(os.sep)
         for root, dirs, files in os.walk(top):
             if root.count(os.sep) - base >= 3:
                 dirs[:] = []
-            if any(n.lower() in ANTI_CHEAT_MARKERS for n in dirs + files):
-                found = True
-                break
+            for n in dirs + files:
+                low = n.lower()
+                if low in ANTI_CHEAT_MARKERS:
+                    found["anti_cheat"] = True
+                if low in FRAME_GENERATION_FILES and not found["frame_generation"]:
+                    found["frame_generation"] = FRAME_GENERATION_FILES[low]
     _anti_cheat_cache[appid] = (found, time.time())
     return found
+
+
+def has_anti_cheat(appid):
+    """True if the game's folder (up to 3 levels deep) holds files of a known anti-cheat."""
+    return _scan_game(appid)["anti_cheat"]
+
+
+def game_frame_generation(appid):
+    """"fsr" or "xess" if the game ships its own frame generation as DLLs, else ""."""
+    return _scan_game(appid)["frame_generation"]
 # --- lumen-tools shared status (end) ---
 
 LAYER_VERSION = "1.3.1"
