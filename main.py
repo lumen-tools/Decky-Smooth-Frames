@@ -822,6 +822,15 @@ REFRESH_RE = re.compile(r"MAKO Renderer: Gamescope .*?refresh_hz=(\d+)")
 PANEL_HZ = {"lcd": 60, "oled": 90}.get(DECK_MODEL or "", 60)
 
 
+def cycle_limit(cycle_ms, refresh_hz) -> int:
+    """Steam's frame limit alone: gamescope hands the game a refresh cycle longer than the display's
+    (a lower refresh rate set in Steam is not a frame limit). 0 when off or unknown."""
+    hz = refresh_hz or PANEL_HZ
+    if cycle_ms and cycle_ms > 1.05 * 1000.0 / hz:
+        return round(1000.0 / cycle_ms)
+    return 0
+
+
 def steam_limit_fps(cycle_ms, refresh_hz, peak_hz) -> int:
     """The frame rate Steam's frame limit holds the screen to, or 0 when it is off."""
     panel = max(PANEL_HZ, peak_hz or 0)
@@ -1043,7 +1052,9 @@ class LiveTracker:
                 c["stats_seen"] = now
 
         out = {**base, "layer": c["layer"], "problem": c["problem"],
-               "steam_limit": steam_limit_fps(c["cycle_ms"], c["refresh"], c["peak"]), "panel_hz": PANEL_HZ}
+               "steam_limit": steam_limit_fps(c["cycle_ms"], c["refresh"], c["peak"]), "panel_hz": PANEL_HZ,
+               "refresh_hz": c["refresh"] or 0,
+               "steam_cycle_limit": cycle_limit(c["cycle_ms"], c["refresh"])}
         if c["swapchain"]:
             out["resolution"] = f"{c['swapchain']['w']}x{c['swapchain']['h']}"
         last = c["last_stats"]

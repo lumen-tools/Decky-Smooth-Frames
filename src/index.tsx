@@ -80,6 +80,8 @@ interface Live {
   age?: number;
   // Steam's frame limit in force (0 = off) and the screen's refresh rate
   steam_limit?: number;
+  refresh_hz?: number; // the refresh rate gamescope reports (0: unknown)
+  steam_cycle_limit?: number; // Steam's frame limit as gamescope applies it (0: off or unknown)
   panel_hz?: number;
   layer?: boolean;
   problem?: string | null;
@@ -334,6 +336,7 @@ function pbField(field: number, value: bigint | number[]): number[] {
 
 interface PerfState {
   fpsLimitEnabled: boolean; // Steam's own frame limit is on (off: "Disable Frame Limit")
+  raw: string; // the per-app fields Steam sent, for the Details view
   fpsLimit: number;
   hz: number; // the refresh rate Steam sets for the built-in display
   externalHz: number;
@@ -364,7 +367,9 @@ function parsePerfState(data: ArrayBuffer | Uint8Array | string): PerfState {
   const perApp = sub(sub(state, 2), 2);
   const profile = state.get(4)?.[0];
   return {
-    fpsLimitEnabled: num(perApp, 10) !== 0,
+    // is_fps_limit_enabled when Steam sends it; otherwise a frame limit value counts as on
+    fpsLimitEnabled: perApp?.has(10) ? num(perApp, 10) !== 0 : num(perApp, 2) > 0,
+    raw: perApp ? [...perApp.keys()].sort((a, b) => a - b).map((k) => `${k}=${num(perApp, k)}`).join(" ") : "none",
     fpsLimit: num(perApp, 2),
     hz: num(perApp, 13),
     externalHz: num(perApp, 17),
@@ -410,10 +415,11 @@ const perfListeners = new Set<(s: PerfState) => void>();
 let perfReg: { unregister?: () => void } | null = null;
 let pauseTimer: number | null = null;
 let pausedApp: string | null = null;
+let fallbackLimit = false; // Steam's frame limit seen another way (the live status), when Steam does not report it
 
 function syncSteamPause() {
   const app = Router.MainRunningApp?.appid ? String(Router.MainRunningApp.appid) : null;
-  const want = app && perfState?.fpsLimitEnabled ? app : null;
+  const want = app && (perfState?.fpsLimitEnabled || fallbackLimit) ? app : null;
   if (want === pausedApp) return;
   if (pausedApp) setSteamPaused(pausedApp, false).catch(() => {});
   if (want) setSteamPaused(want, true).catch(() => {});
@@ -484,12 +490,15 @@ function Warning({ tone, title, children }: { tone: "red" | "yellow"; title: str
 }
 
 // The warnings and the one-click refresh rate for the running game. `output`: frames per second on
-// screen (real × multiplier), 0 when the plugin does not set the frame rate.
+// screen (real × multiplier), 0 when the plugin does not set the frame rate. `steamLimit` and
+// `refreshHz` come from the live status, for when Steam does not report its settings.
 function SteamPerfWarnings({
   active,
   output,
   model,
   external,
+  steamLimit,
+  refreshHz,
   onUseBase,
   baseFor,
 }: {
@@ -497,6 +506,8 @@ function SteamPerfWarnings({
   output: number;
   model: "lcd" | "oled" | null | undefined;
   external: boolean;
+  steamLimit?: number;
+  refreshHz?: number;
   onUseBase?: (base: number) => void;
   baseFor?: (output: number) => number | null;
 }) {
@@ -504,6 +515,11 @@ function SteamPerfWarnings({
   const [requested, setRequested] = useState<{ hz: number; at: number } | null>(null);
   const [revert, setRevert] = useState<{ hz: number; until: number } | null>(null);
   const [, setTick] = useState(0);
+  const limitSeen = active && !!steamLimit && steamLimit > 0;
+  useEffect(() => {
+    fallbackLimit = limitSeen;
+    syncSteamPause();
+  }, [limitSeen]);
   useEffect(() => {
     if (!revert) return undefined;
     const t = window.setInterval(() => {
@@ -515,28 +531,37 @@ function SteamPerfWarnings({
     }, 500);
     return () => window.clearInterval(t);
   }, [revert]);
-  if (!active || !perf) return null;
+  if (!active) return null;
 
-  if (perf.fpsLimitEnabled)
+  const otherLimiters = (
+    <PanelSectionRow>
+      <div style={{ fontSize: "12px", color: "#b8bcbf" }}>Turn off other frame limiters for this game, e.g. Steam's frame limit or the game's own.</div>
+    </PanelSectionRow>
+  );
+
+  if (perf?.fpsLimitEnabled || limitSeen) {
+    const fps = perf?.fpsLimit || steamLimit || 0;
     return (
       <PanelSectionRow>
-        <Warning tone="red" title={`Steam's Frame Limit is on${perf.fpsLimit ? ` (${perf.fpsLimit} FPS)` : ""}`}>
+        <Warning tone="red" title={`Steam's Frame Limit is on${fps ? ` (${fps} FPS)` : ""}`}>
           Frame generation and the frame rate limit are paused in this game: Steam's limit counts generated frames too and works
           against the limit of the real frames. Open … → Performance and turn on <b>Disable Frame Limit</b>. Your settings stay.
         </Warning>
       </PanelSectionRow>
     );
+  }
 
   const range = (lo: number, hi: number) => Array.from({ length: Math.max(0, hi - lo + 1) }, (_, i) => lo + i);
   const rates =
-    external && perf.externalHzMin > 0 && perf.externalHzMax >= perf.externalHzMin
+    perf && external && perf.externalHzMin > 0 && perf.externalHzMax >= perf.externalHzMin
       ? range(perf.externalHzMin, perf.externalHzMax)
-      : !external && perf.hzMin > 0 && perf.hzMax >= perf.hzMin
+      : perf && !external && perf.hzMin > 0 && perf.hzMax >= perf.hzMin
         ? range(perf.hzMin, perf.hzMax)
         : model === "oled"
           ? range(45, 90)
           : range(40, 60);
-  const currentHz = external ? perf.externalHz : perf.hz;
+  // The refresh rate now: Steam's setting, else the live status; 0 if neither says.
+  const currentHz = (perf ? (external ? perf.externalHz : perf.hz) : 0) || refreshHz || 0;
   if (revert)
     return (
       <>
@@ -553,48 +578,59 @@ function SteamPerfWarnings({
         </PanelSectionRow>
       </>
     );
-  if (output <= 0 || currentHz <= 0 || fits(output, currentHz)) return null;
-  const hz = suggestRefresh(output, rates);
+  if (output <= 0) return otherLimiters;
+  if (currentHz > 0 && fits(output, currentHz)) return otherLimiters;
+  const fitting = rates.filter((r) => fits(output, r)).sort((a, b) => b - a).slice(0, 3);
+  const hz = currentHz > 0 ? suggestRefresh(output, rates) : 0;
   const failed = !!requested && currentHz !== requested.hz && Date.now() - requested.at > 2500;
-  const setRefresh = () => {
+  const setRefresh = (target: number) => {
     const previous = currentHz;
-    if (!applyRefresh(hz, external)) {
-      setRequested({ hz, at: 0 });
+    if (!applyRefresh(target, external)) {
+      setRequested({ hz: target, at: 0 });
       return;
     }
-    setRequested({ hz, at: Date.now() });
-    if (external && previous > 0 && previous !== hz) setRevert({ hz: previous, until: Date.now() + 15000 });
+    setRequested({ hz: target, at: Date.now() });
+    if (external && previous > 0 && previous !== target) setRevert({ hz: previous, until: Date.now() + 15000 });
   };
-  const where =
-    perf.profile !== 0n
+  const where = !perf
+    ? ""
+    : perf.profile !== 0n
       ? "It is saved in this game's Steam profile."
       : "It is saved in Steam's global profile, for every game without its own; turn on Use per-game profile in Steam (… → Performance) to keep it for this game only.";
-  const bases = hz > 0 || !baseFor ? [] : nearestFitting(output, rates).map(baseFor).filter((b): b is number => !!b);
+  const bases = fitting.length > 0 || !baseFor ? [] : nearestFitting(output, rates).map(baseFor).filter((b): b is number => !!b);
+  // the buttons: the one fitting rate when the current one is known, else every fitting rate
+  const buttons = currentHz > 0 ? (hz > 0 ? [hz] : []) : fitting;
   return (
     <>
       <PanelSectionRow>
-        {hz > 0 ? (
+        {fitting.length === 0 ? (
+          <Warning tone="yellow" title={`${output} FPS fit none of the refresh rates`}>
+            The {external ? "display" : "Deck"} has no VRR, so frames can't look even at {output} FPS on screen.
+            {bases.length > 0 && " Pick a fitting frame rate below."}
+          </Warning>
+        ) : currentHz > 0 ? (
           <Warning tone="red" title={`Refresh rate ${currentHz} Hz does not fit ${output} FPS`}>
             The {external ? "display" : "Deck"} has no VRR: {output} FPS on screen only look even at a refresh rate it divides evenly. Set{" "}
             {hz} Hz. {where}
           </Warning>
         ) : (
-          <Warning tone="yellow" title={`${output} FPS fit none of the refresh rates`}>
-            The {external ? "display" : "Deck"} has no VRR, so frames can't look even at {output} FPS on screen.
-            {bases.length > 0 && " Pick a fitting frame rate below."}
-          </Warning>
+          <div style={{ fontSize: "12px", color: "#b8bcbf" }}>
+            {output} FPS on screen look even at {fitting.join(" or ")} Hz (the {external ? "display" : "Deck"} has no VRR). The current
+            refresh rate could not be read: set one of these.
+          </div>
         )}
       </PanelSectionRow>
-      {hz > 0 && !failed && (
+      {!failed &&
+        buttons.map((r) => (
+          <PanelSectionRow key={r}>
+            <ButtonItem layout="below" onClick={() => setRefresh(r)}>
+              Set Refresh Rate to {r} Hz
+            </ButtonItem>
+          </PanelSectionRow>
+        ))}
+      {failed && (
         <PanelSectionRow>
-          <ButtonItem layout="below" onClick={setRefresh}>
-            Set Refresh Rate to {hz} Hz
-          </ButtonItem>
-        </PanelSectionRow>
-      )}
-      {hz > 0 && failed && (
-        <PanelSectionRow>
-          <div style={{ fontSize: "12px", color: "#d6a01d" }}>Set the Refresh Rate to {hz} Hz by hand: … button → Performance.</div>
+          <div style={{ fontSize: "12px", color: "#d6a01d" }}>Set the Refresh Rate to {requested?.hz} Hz by hand: … button → Performance.</div>
         </PanelSectionRow>
       )}
       {onUseBase &&
@@ -605,6 +641,7 @@ function SteamPerfWarnings({
             </ButtonItem>
           </PanelSectionRow>
         ))}
+      {otherLimiters}
     </>
   );
 }
@@ -1282,6 +1319,8 @@ function Content() {
             output={output}
             model={status?.deck_model}
             external={!!live?.external}
+            steamLimit={live?.steam_cycle_limit}
+            refreshHz={live?.refresh_hz}
             baseFor={(o) => (game?.compare ? o : o % 2 === 0 ? o / 2 : null)}
             onUseBase={(b) => prof && saveKeys(FG_KEYS)({ ...prof, limit: b })}
           />
