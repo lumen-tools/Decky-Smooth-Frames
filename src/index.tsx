@@ -579,7 +579,18 @@ function SteamPerfWarnings({
       </>
     );
   if (output <= 0) return otherLimiters;
-  if (currentHz > 0 && fits(output, currentHz)) return otherLimiters;
+  if (currentHz > 0 && fits(output, currentHz))
+    return (
+      <>
+        <PanelSectionRow>
+          <div style={{ fontSize: "12px", color: "#5ba32b" }}>
+            {output} FPS on screen fit {currentHz} Hz: every frame stays on screen equally long.
+            {perf && (perf.profile !== 0n ? " Saved in this game's Steam profile." : " Saved in Steam's global profile.")}
+          </div>
+        </PanelSectionRow>
+        {otherLimiters}
+      </>
+    );
   const fitting = rates.filter((r) => fits(output, r)).sort((a, b) => b - a).slice(0, 3);
   const hz = currentHz > 0 ? suggestRefresh(output, rates) : 0;
   const failed = !!requested && currentHz !== requested.hz && Date.now() - requested.at > 2500;
