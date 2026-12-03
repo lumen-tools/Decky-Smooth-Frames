@@ -1,6 +1,7 @@
 #!/bin/sh
-# Builds the bundled afmf-linux layer (v1.3.1 + the Smooth Frames patch: base frame rate limiter, live control) into bin/.
-# Needs: git, cmake >= 3.28, ninja, gcc, glslang, Vulkan headers >= 1.3.250.
+# Builds the bundled afmf-linux layer (v1.3.1 + the Smooth Frames patch: base frame rate limiter with
+# Steadyframe Limiter's pacer, live control) into bin/.
+# Needs: git, cmake >= 3.28, ninja, gcc, g++, glslang, Vulkan headers >= 1.3.250.
 set -eu
 here="$(cd "$(dirname "$0")/.." && pwd)"
 work="$(mktemp -d)"

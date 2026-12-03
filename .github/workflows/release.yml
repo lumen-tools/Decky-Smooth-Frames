@@ -1,0 +1,80 @@
+name: Release
+
+# Raising "version" in package.json on main builds the plugin ZIP (scripts/release.sh) and creates
+# the release as a draft. Only the owner sees drafts; they test and publish it themselves. To build a
+# draft again, delete it first (otherwise this workflow skips the build).
+on:
+  push:
+    branches: [main]
+    paths: [package.json]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(jq -r .version package.json)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release v$VERSION already exists (delete the draft to build it again)."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            [ -f "release-notes/$VERSION.md" ] || { echo "::error::release-notes/$VERSION.md is missing"; exit 1; }
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install build tools
+        if: steps.version.outputs.exists == 'false'
+        run: |
+          sudo dpkg --add-architecture i386
+          for i in 1 2 3; do
+            sudo timeout 600 apt-get update -q && sudo timeout 900 apt-get install -y -q --no-install-recommends \
+              cmake ninja-build gcc g++ g++-multilib glslang-tools libvulkan-dev binutils curl xz-utils python3 zip jq \
+              libx11-dev libxcb1-dev libx11-xcb-dev libwayland-dev && break
+            echo "apt failed, retrying ($i)"; sleep 20
+          done
+
+      - uses: pnpm/action-setup@v4
+        if: steps.version.outputs.exists == 'false'
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        if: steps.version.outputs.exists == 'false'
+        with:
+          node-version: 22
+
+      - name: Typecheck
+        if: steps.version.outputs.exists == 'false'
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
+          python3 -m py_compile main.py
+
+      - name: Build the plugin ZIP
+        if: steps.version.outputs.exists == 'false'
+        run: ./scripts/release.sh
+
+      - name: Create the draft release
+        if: steps.version.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          gh release create "v$VERSION" release/*.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Decky Smooth Frames $VERSION" --notes-file "release-notes/$VERSION.md" --draft

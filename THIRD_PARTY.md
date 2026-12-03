@@ -4,7 +4,8 @@
 
 `bin/libafmf-linux.so` is built from afmf-linux 1.3.1
 (https://github.com/serialexperimentslainnnn/afmf-linux) with three changes in
-`patches/afmf-linux-1.3.1-smooth-frames.patch`: a base frame rate limiter, a control file that
+`patches/afmf-linux-1.3.1-smooth-frames.patch`: a base frame rate limiter (Steadyframe Limiter's
+pacer, see below), a control file that
 turns generation on and off and changes the limit while a game runs, and handling of every
 structure that may extend a present, so frames stay paced in every game (`scripts/build-layer.sh`
 reproduces the build). The licence texts ship in `bin/` and are copied to the plugin's data
@@ -14,6 +15,15 @@ folder (`licenses/`).
 - AMD FidelityFX Optical Flow shaders vendored by afmf-linux: MIT License,
   Copyright (c) Advanced Micro Devices, Inc. (see `NOTICE.fidelityfx.md` and
   `LICENSE.fidelityfx.txt` shipped with afmf-linux)
+
+## Steadyframe Limiter's pacer (in the bundled layer)
+
+The base frame rate limiter is the pacer of Steadyframe Limiter
+(https://github.com/lumen-tools/Steadyframe-Limiter, `core/include/steadyframe/pacer.hpp` and
+`vblank.hpp`, copied into the patch as `src/steadyframe/`). Its core may be used under the MIT
+License; the licence text is in the patch (`src/steadyframe/LICENSE-MIT`).
+
+- Steadyframe Limiter core: MIT License, Copyright (c) 2026 lumen-tools
 
 ## MAKO Renderer (bundled in `bin/engine`, modified)
 

@@ -48,10 +48,21 @@ Resolution, renders the game smaller and scales it up before frame generation.
 - **Frame rate limit** for the game's real (base) frames, like Radeon Chill next to AFMF on
   Windows: on the Steam Deck's screen (no VRR) half the refresh rate lets frame generation fill every refresh
   (default 30 on the 60 Hz LCD, 45 on the 90 Hz OLED). Docked to a VRR monitor you can raise it or
-  switch it off. The limiter lives inside the layer and delays the game's next frame after each
-  present, like a driver limiter does. afmf-linux's minimum frame rate follows the limit (15 %
-  below it), so a game held at its limit keeps generating frames. The limit only applies while
-  Smooth Frames is on.
+  switch it off. The limiter lives inside the layer and is the pacer of
+  [Steadyframe Limiter](https://github.com/lumen-tools/Steadyframe-Limiter): an absolute schedule
+  with a precise wake-up, lined up with the display's refreshes, so every real frame, and the
+  generated one between two of them, stays on screen equally long: a flat frame time graph.
+  afmf-linux's minimum frame rate follows the limit (15 % below it), so a game held at its limit
+  keeps generating frames. The limit only applies while Smooth Frames is on.
+- **Steam's frame limit off, refresh rate in one click**: Steam's own frame limit counts generated
+  frames too and would fight the limit of the real frames. While it is on, frame generation and
+  the limit pause in that game and a red warning says so: turn on *Disable Frame Limit* in Steam
+  (… → Performance). If the refresh rate does not fit the frames on screen (e.g. 30 → 60 FPS
+  at 50 Hz), a warning offers *Set Refresh Rate to 60 Hz*, saved in the Steam profile the game uses.
+- **Works with the other lumen-tools plugins**: Steadyframe Limiter, LS Deck and DeckGlass tell
+  each other what they do in which game (`~/.local/share/lumen-tools/deck`). Where Smooth Frames
+  generates frames it also limits them, and Steadyframe Limiter steps back in that game; with
+  frame generation off, Steadyframe limits as usual.
 - **Frame generation and scaling, each on its own**: under the *Smooth Frames* toggle,
   *Frame Generation* and *Scaling* switch independently: frame generation only, scaling only, or
   both.
@@ -109,33 +120,26 @@ keep switching off.
 
 ### Recommended settings
 
-| Display | Base FPS limit (plugin) | Steam's frame limit |
-|---|---|---|
-| Steam Deck LCD (60 Hz) | 30 | 60 |
-| Steam Deck OLED (90 Hz) | 45 | 90 |
-| External monitor with VRR | off, or higher | the monitor's refresh rate |
+| Display | Base FPS limit (plugin) | Refresh rate | Steam's frame limit |
+|---|---|---|---|
+| Steam Deck LCD | 30 | 60 Hz | off (*Disable Frame Limit*) |
+| Steam Deck OLED | 45 | 90 Hz | off (*Disable Frame Limit*) |
+| External monitor with VRR | off, or higher | the monitor's | off (*Disable Frame Limit*) |
 
 "Allow Tearing" is not needed: afmf-linux presents in mailbox mode. In-game V-Sync is not needed
 either.
 
 ### Steam's frame limit and the performance overlay
 
-**Which frame limit to use**
-
-| You use | Limit with | Steam's frame limit |
-|---|---|---|
-| Scaling only (or nothing) | Steam's frame limit | as you like |
-| Frame generation, with or without scaling | the plugin's limit (*Frame Rate Limit*) | at the refresh rate (60 LCD, 90 OLED) or off |
-| A/B: real frames against frame generation | *Compare* | at the refresh rate or off |
-
 With frame generation, Steam's limit counts the frames on screen, generated ones included, so it would
-cut frame generation instead of holding the real frames. The live status warns while frame generation runs and Steam's
-limit is set below the refresh rate. Steam's limit works at every value without frame generation, also at
-40 FPS on the LCD, where Steam lowers the screen to 40 Hz.
+cut frame generation instead of holding the real frames, and two limiters would work against each other.
+So Smooth Frames needs Steam's limit off (*Disable Frame Limit*, … → Performance): while it is on, frame
+generation and the limit pause in that game (the settings stay) and the plugin shows a red warning.
+Steam then only sets the refresh rate; the plugin offers the fitting one with one click.
 
-Without scaling, a Steam limit below the plugin's only lets fewer frames reach the screen; the game keeps
-running at the plugin's limit. The performance overlay counts after the generated frames (about 60 with a
-base limit of 30 on the LCD, about 90 with 45 on the OLED).
+With frame generation off, Smooth Frames does not limit the game: use Steadyframe Limiter or Steam's
+frame limit then. The performance overlay counts after the generated frames (about 60 with a base limit
+of 30 on the LCD, about 90 with 45 on the OLED).
 
 ## Uninstalling
 

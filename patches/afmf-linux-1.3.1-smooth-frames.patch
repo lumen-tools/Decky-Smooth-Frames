@@ -1,3 +1,41 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 46500c1..553155e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1,11 +1,14 @@
+ cmake_minimum_required(VERSION 3.28)
+-project(afmf-linux VERSION 1.3.1 LANGUAGES C)
++project(afmf-linux VERSION 1.3.1 LANGUAGES C CXX)
+ 
+ set(CMAKE_C_STANDARD 11)
+ set(CMAKE_C_STANDARD_REQUIRED ON)
+ set(CMAKE_C_EXTENSIONS ON)
+ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+ set(CMAKE_C_VISIBILITY_PRESET hidden)
++set(CMAKE_CXX_STANDARD 17)
++set(CMAKE_CXX_STANDARD_REQUIRED ON)
++set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+ 
+ option(AFMF_WERROR "Treat warnings as errors" ON)
+ option(AFMF_SANITIZE "Build with AddressSanitizer + UndefinedBehaviorSanitizer" OFF)
+@@ -155,12 +158,16 @@ add_library(afmf-linux SHARED
+     src/swapchain_resources.c
+     src/swapchain_threads.c
+     src/swapchain_worker.c
++    src/sf_pacer.cpp
+     "${AFMF_SPIRV_HEADER}"
+ )
+ target_include_directories(afmf-linux PRIVATE src "${AFMF_SPV_DIR}")
+ target_link_libraries(afmf-linux PRIVATE Vulkan::Headers Threads::Threads)
+ target_compile_definitions(afmf-linux PRIVATE _POSIX_C_SOURCE=200809L)
+-target_compile_options(afmf-linux PRIVATE ${AFMF_WARNINGS})
++target_compile_options(afmf-linux PRIVATE $<$<COMPILE_LANGUAGE:C>:${AFMF_WARNINGS}> $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
++# Decky Smooth Frames: Steadyframe's pacer is C++; its runtime goes into the layer, so the layer
++# loads in every game whatever C++ runtime the game or the Steam runtime brings.
++target_link_options(afmf-linux PRIVATE -static-libstdc++ -static-libgcc)
+ set_target_properties(afmf-linux PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/layer")
+ 
+ # Two manifests from one template: the build tree's points at the built .so by absolute path (usable
 diff --git a/src/config.c b/src/config.c
 index 696f9fe..415fee7 100644
 --- a/src/config.c
@@ -51,11 +89,594 @@ index 0e6f30c..e0e02be 100644
      bool invalid;                /* some variable was set but unparsable; caller reports it */
  };
  
+diff --git a/src/sf_pacer.cpp b/src/sf_pacer.cpp
+new file mode 100644
+index 0000000..ffb0e06
+--- /dev/null
++++ b/src/sf_pacer.cpp
+@@ -0,0 +1,38 @@
++/* Decky Smooth Frames: Steadyframe's frame pacer (src/steadyframe/pacer.hpp and vblank.hpp, MIT)
++ * for the C layer. An absolute schedule (one tick every 1/fps seconds): a frame that comes a little
++ * late is taken back by the next one, a hitch starts the schedule again, and the wake-up is precise
++ * to a few microseconds (a short spin after the OS sleep, adapted to how late this machine wakes).
++ * The schedule is lined up with the display's refreshes (the Deck has no VRR): each real frame is
++ * handed on a quarter of a refresh after one begins, so it never lands right at the moment
++ * gamescope takes frames, and the generated frame, half a real frame later, at the same moment of
++ * its refresh. Every frame then stays on screen equally long. */
++#include "sf_pacer.h"
++
++#include <new>
++
++#include "steadyframe/pacer.hpp"
++#include "steadyframe/vblank.hpp"
++
++struct sf_pacer {
++    steadyframe::Pacer pacer;
++    steadyframe::DrmRefresh refresh;
++};
++
++extern "C" {
++
++struct sf_pacer *sf_pacer_new(void) { return new (std::nothrow) sf_pacer(); }
++
++void sf_pacer_free(struct sf_pacer *p) { delete p; }
++
++void sf_pacer_set_fps(struct sf_pacer *p, double fps) {
++    if (p) p->pacer.set_fps(fps > 0 ? fps : 0);
++}
++
++void sf_pacer_wait(struct sf_pacer *p) {
++    if (!p) return;
++    steadyframe::Refresh r;
++    if (p->pacer.started() && p->refresh.read(r))
++        p->pacer.shift(steadyframe::phase_correction(p->pacer.next_tick(), p->pacer.interval(), r));
++    p->pacer.wait();
++}
++}
+diff --git a/src/sf_pacer.h b/src/sf_pacer.h
+new file mode 100644
+index 0000000..f8cec54
+--- /dev/null
++++ b/src/sf_pacer.h
+@@ -0,0 +1,22 @@
++/* Decky Smooth Frames: Steadyframe's frame pacer (src/steadyframe/pacer.hpp, MIT) for the C layer. */
++#ifndef AFMF_SF_PACER_H
++#define AFMF_SF_PACER_H
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++struct sf_pacer;
++
++struct sf_pacer *sf_pacer_new(void);
++void sf_pacer_free(struct sf_pacer *p);
++/* Holds the frames at `fps` (0: off, the schedule starts again when it is switched on). */
++void sf_pacer_set_fps(struct sf_pacer *p, double fps);
++/* Waits for the next tick of the schedule; returns at once while the limit is off. */
++void sf_pacer_wait(struct sf_pacer *p);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/src/steadyframe/LICENSE-MIT b/src/steadyframe/LICENSE-MIT
+new file mode 100644
+index 0000000..42924d0
+--- /dev/null
++++ b/src/steadyframe/LICENSE-MIT
+@@ -0,0 +1,25 @@
++MIT License
++
++Copyright (c) 2026 lumen-tools
++
++The files in this core/ directory may be used under the MIT License below or under the
++GNU General Public License v3.0 or later, at your choice. The rest of Steadyframe Limiter is
++licensed under the GNU General Public License v3.0 or later only.
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+diff --git a/src/steadyframe/pacer.hpp b/src/steadyframe/pacer.hpp
+new file mode 100644
+index 0000000..88e7248
+--- /dev/null
++++ b/src/steadyframe/pacer.hpp
+@@ -0,0 +1,187 @@
++// Copied unchanged from Steadyframe Limiter (core/include/steadyframe/pacer.hpp) for Decky Smooth Frames.
++// Source: https://github.com/lumen-tools/Steadyframe-Limiter. The core may be used under MIT (see LICENSE-MIT).
++
++// Steadyframe Limiter - frame pacing core shared by all platforms.
++// Copyright (C) 2026 lumen-tools.
++// SPDX-License-Identifier: MIT OR GPL-3.0-or-later (see core/LICENSE-MIT; the core may be used under either)
++//
++// The pacer keeps an absolute schedule (one tick every 1/fps seconds) instead of sleeping a fixed
++// time after each frame. Small delays in one frame are taken back in the next one, so the frame
++// times stay flat and do not drift. If the game falls behind by more than one frame (a hitch, a
++// loading screen), the schedule restarts from "now" instead of rushing frames to catch up.
++// The same idea is used by the limiters in MangoHud and Special K (this code is written independently).
++#pragma once
++
++#include <algorithm>
++#include <atomic>
++#include <cerrno>
++#include <chrono>
++#include <cstdlib>
++#include <cstdint>
++#include <thread>
++
++#if defined(__linux__) || defined(__APPLE__)
++#include <time.h>
++#endif
++#if defined(__APPLE__)
++#include <mach/mach_time.h>
++#include <pthread/qos.h>
++#endif
++#if defined(_WIN32)
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include <windows.h>
++#endif
++
++namespace steadyframe {
++
++using Clock = std::chrono::steady_clock;
++
++// How long before the deadline the OS sleep ends; the rest is a short spin. It adapts to how late
++// this machine actually wakes a sleeping thread (up to 4 ms), so frame times stay flat on systems
++// with a coarse timer too. STEADYFRAME_SPIN_US sets it to a fixed value (e.g. for tests).
++inline std::atomic<long long>& spin_margin_ns() {
++#if defined(_WIN32)
++    static std::atomic<long long> m{1000000};  // waitable timers wake up to ~0.5 ms late
++#elif defined(__APPLE__)
++    static std::atomic<long long> m{500000};
++#else
++    static std::atomic<long long> m{300000};
++#endif
++    return m;
++}
++
++inline long long fixed_spin_ns() {
++    static const long long v = [] {
++        const char* e = std::getenv("STEADYFRAME_SPIN_US");
++        return e && *e ? std::atoll(e) * 1000 : -1LL;
++    }();
++    return v;
++}
++
++// Sleeps until `deadline` with sub-millisecond precision: a coarse OS sleep up to shortly before
++// the deadline, then a short spin.
++inline void precise_sleep_until(Clock::time_point deadline) {
++    using namespace std::chrono;
++    constexpr long long kBase =
++#if defined(_WIN32)
++        1000000;
++#elif defined(__APPLE__)
++        500000;
++#else
++        300000;
++#endif
++    constexpr long long kMax = 4000000;
++    const long long fixed = fixed_spin_ns();
++    const auto spin = nanoseconds(fixed >= 0 ? fixed : spin_margin_ns().load(std::memory_order_relaxed));
++    auto now = Clock::now();
++    if (deadline - now > spin) {
++        const auto coarse = deadline - spin;
++#if defined(_WIN32)
++        static thread_local HANDLE timer = CreateWaitableTimerExW(
++            nullptr, nullptr, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
++        if (timer) {
++            LARGE_INTEGER due;
++            due.QuadPart = -static_cast<LONGLONG>(duration_cast<nanoseconds>(coarse - now).count() / 100);
++            if (SetWaitableTimerEx(timer, &due, 0, nullptr, nullptr, nullptr, 0))
++                WaitForSingleObject(timer, INFINITE);
++        } else {
++            std::this_thread::sleep_until(coarse);
++        }
++#elif defined(__linux__)
++        // steady_clock is CLOCK_MONOTONIC on Linux, so the deadline converts directly.
++        const auto ns = duration_cast<nanoseconds>(coarse.time_since_epoch()).count();
++        timespec ts{static_cast<time_t>(ns / 1000000000), static_cast<long>(ns % 1000000000)};
++        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) == EINTR) {
++        }
++#elif defined(__APPLE__)
++        // mach_wait_until is macOS's precise timer.
++        static const mach_timebase_info_data_t tb = [] {
++            mach_timebase_info_data_t t;
++            mach_timebase_info(&t);
++            return t;
++        }();
++        const auto ns = static_cast<uint64_t>(duration_cast<nanoseconds>(coarse - now).count());
++        mach_wait_until(mach_absolute_time() + ns * tb.denom / tb.numer);
++#else
++        std::this_thread::sleep_until(coarse);
++#endif
++        if (fixed < 0) {
++            // Learn how late the OS woke us: grow fast, shrink slowly.
++            const long long late = duration_cast<nanoseconds>(Clock::now() - coarse).count();
++            long long m = spin_margin_ns().load(std::memory_order_relaxed);
++            if (late > m / 2) m = std::min(kMax, late * 5 / 4 + kBase / 2);
++            else m = std::max(kBase, m - m / 64);
++            spin_margin_ns().store(m, std::memory_order_relaxed);
++        }
++    }
++    while (Clock::now() < deadline) {
++        std::this_thread::yield();
++    }
++}
++
++class Pacer {
++public:
++    // fps <= 0 switches the limiter off.
++    void set_fps(double fps) {
++        if (fps == fps_) return;
++        fps_ = fps;
++        if (fps > 0) {
++            interval_ = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0 / fps));
++        }
++        reset();
++    }
++    double fps() const { return fps_; }
++    bool active() const { return fps_ > 0; }
++
++    // Starts a new schedule at the next wait() (after a pause, a settings change, ...).
++    void reset() { started_ = false; }
++
++    // Waits for the next tick of the schedule. Returns how long it waited.
++    template <typename SleepUntil = void (*)(Clock::time_point)>
++    Clock::duration wait(SleepUntil sleep_until = precise_sleep_until, Clock::time_point now = Clock::now()) {
++        if (!active()) return Clock::duration::zero();
++        if (!started_) {
++            started_ = true;
++            next_ = now + interval_;
++            return Clock::duration::zero();
++        }
++        // More than one frame late: start over, do not rush frames to catch up.
++        if (now > next_ + interval_) {
++            next_ = now + interval_;
++            ++resyncs_;
++            return Clock::duration::zero();
++        }
++        Clock::duration waited = Clock::duration::zero();
++        if (now < next_) {
++            sleep_until(next_);
++            waited = next_ - now;
++        }
++        next_ += interval_;
++        return waited;
++    }
++
++    // Moves the schedule by `d` (positive: later). Used to line the ticks up with the display's
++    // refreshes; at most half a frame per call, so one wrong measurement cannot cause a hitch.
++    void shift(Clock::duration d) {
++        if (!active() || !started_) return;
++        const auto half = interval_ / 2;
++        next_ += std::clamp(d, Clock::duration(-half), Clock::duration(half));
++    }
++    Clock::duration interval() const { return interval_; }
++    // The next tick, once the schedule runs.
++    bool started() const { return active() && started_; }
++    Clock::time_point next_tick() const { return next_; }
++
++    std::uint64_t resyncs() const { return resyncs_; }
++
++private:
++    double fps_ = 0;
++    Clock::duration interval_{};
++    Clock::time_point next_{};
++    bool started_ = false;
++    std::uint64_t resyncs_ = 0;
++};
++
++}  // namespace steadyframe
+diff --git a/src/steadyframe/vblank.hpp b/src/steadyframe/vblank.hpp
+new file mode 100644
+index 0000000..d608694
+--- /dev/null
++++ b/src/steadyframe/vblank.hpp
+@@ -0,0 +1,273 @@
++// Copied unchanged from Steadyframe Limiter (core/include/steadyframe/vblank.hpp) for Decky Smooth Frames.
++// Source: https://github.com/lumen-tools/Steadyframe-Limiter. The core may be used under MIT (see LICENSE-MIT).
++
++// Steadyframe Limiter - lines the frames up with the display's refreshes (Linux, Steam Deck).
++// Copyright (C) 2026 lumen-tools.
++// SPDX-License-Identifier: MIT OR GPL-3.0-or-later (see core/LICENSE-MIT; the core may be used under either)
++//
++// Without VRR (the Steam Deck's screen) every frame must stay on screen for the same number of
++// refreshes: at 30 fps on 60 Hz exactly two. Gamescope takes a frame at a fixed moment before each
++// refresh. Even frame times alone are not enough: a frame that arrives right at that moment is
++// sometimes taken one refresh early or late, and the frame time graph shows a spike. So the pacer
++// is lined up with the refreshes: each frame is handed on a quarter of a refresh after one begins,
++// as far from the moment gamescope takes frames as the GPU's last work on the frame allows.
++//
++// Where the refresh times come from: Linux and the Steam Deck the kernel (DRM: the latest refresh
++// of the display that is on), Windows the desktop compositor (DWM timing of the main display),
++// macOS a display link of the main display. With VRR, or when the frame rate does not fit the
++// refresh rate, nothing is lined up.
++#pragma once
++
++#include <chrono>
++#include <cmath>
++#include <cstdint>
++#include <functional>
++#include <string>
++
++#include "pacer.hpp"
++
++#if defined(__linux__)
++#include <fcntl.h>
++#include <sys/ioctl.h>
++#include <unistd.h>
++#endif
++#if defined(_WIN32)
++#include <windows.h>
++#include <dwmapi.h>
++#endif
++#if defined(__APPLE__)
++#include <CoreVideo/CoreVideo.h>
++#include <mach/mach_time.h>
++#endif
++
++namespace steadyframe {
++
++struct Refresh {
++    Clock::time_point last;  // when the latest refresh began
++    Clock::duration period;  // time between refreshes
++};
++
++// The schedule shift that moves the pacer's next tick to `phase` (fraction of a refresh) after
++// a refresh begins. Zero when the frame rate does not fit the refresh rate (nothing to line up).
++// Only a part of the error is corrected per frame, so a wrong reading cannot cause a hitch.
++inline Clock::duration phase_correction(Clock::time_point next_tick, Clock::duration interval, const Refresh& r,
++                                        double phase = 0.25, double gain = 0.125) {
++    using namespace std::chrono;
++    const double p = duration<double>(r.period).count();
++    const double i = duration<double>(interval).count();
++    if (p <= 0 || i <= 0) return Clock::duration::zero();
++    const double k = std::round(i / p);
++    if (k < 1 || std::fabs(i - k * p) > 0.005 * i) return Clock::duration::zero();
++    double e = duration<double>(next_tick - r.last).count() - phase * p;
++    e = std::fmod(e, p);
++    if (e < 0) e += p;
++    if (e >= p / 2) e -= p;  // now in [-p/2, p/2): positive means the tick is late
++    return duration_cast<Clock::duration>(duration<double>(-e * gain));
++}
++
++#if defined(__linux__)
++// Kernel DRM structures (include/uapi/drm/drm.h and drm_mode.h), so no libdrm is needed.
++namespace drm {
++struct CardRes {
++    uint64_t fb_id_ptr, crtc_id_ptr, connector_id_ptr, encoder_id_ptr;
++    uint32_t count_fbs, count_crtcs, count_connectors, count_encoders;
++    uint32_t min_width, max_width, min_height, max_height;
++};
++struct ModeInfo {
++    uint32_t clock;
++    uint16_t hdisplay, hsync_start, hsync_end, htotal, hskew;
++    uint16_t vdisplay, vsync_start, vsync_end, vtotal, vscan;
++    uint32_t vrefresh, flags, type;
++    char name[32];
++};
++struct Crtc {
++    uint64_t set_connectors_ptr;
++    uint32_t count_connectors, crtc_id, fb_id, x, y, gamma_size, mode_valid;
++    ModeInfo mode;
++};
++struct VblankRequest {
++    unsigned int type, sequence;
++    unsigned long signal;
++};
++struct VblankReply {
++    unsigned int type, sequence;
++    long tval_sec, tval_usec;
++};
++union WaitVblank {
++    VblankRequest request;
++    VblankReply reply;
++};
++constexpr unsigned long iowr(unsigned nr, unsigned size) {
++    return (3UL << 30) | (static_cast<unsigned long>(size) << 16) | ('d' << 8) | nr;
++}
++constexpr unsigned long kGetResources = iowr(0xA0, sizeof(CardRes));
++constexpr unsigned long kGetCrtc = iowr(0xA1, sizeof(Crtc));
++constexpr unsigned long kWaitVblank = iowr(0x3A, sizeof(WaitVblank));
++constexpr unsigned kRelative = 0x1, kSecondary = 0x20000000, kHighCrtcShift = 1;
++}  // namespace drm
++
++// Reads the refreshes of the display that is on (Steam Deck: the built-in screen, or the external
++// one while docked). Cheap: one ioctl per frame, the display's mode once a second.
++class DrmRefresh {
++public:
++    ~DrmRefresh() {
++        if (fd_ >= 0) close(fd_);
++    }
++
++    bool read(Refresh& out) {
++        if (failed_) return false;
++        const auto now = Clock::now();
++        if (fd_ < 0 || now - checked_ > std::chrono::seconds(1)) {
++            checked_ = now;
++            if (!find_display()) return false;
++        }
++        drm::WaitVblank v{};
++        v.request.type = drm::kRelative | type_bits_;
++        v.request.sequence = 0;  // "now": returns at once with the latest refresh
++        if (ioctl(fd_, drm::kWaitVblank, &v) != 0) return false;
++        const auto t = Clock::time_point(std::chrono::seconds(v.reply.tval_sec) + std::chrono::microseconds(v.reply.tval_usec));
++        if (now - t > std::chrono::milliseconds(200)) return false;  // refreshes stopped (display off)
++        out.last = t;
++        out.period = period_;
++        return true;
++    }
++
++private:
++    bool find_display() {
++        if (fd_ < 0) {
++            for (int i = 0; i < 8 && fd_ < 0; ++i) {
++                const std::string path = "/dev/dri/card" + std::to_string(i);
++                const int fd = open(path.c_str(), O_RDWR | O_CLOEXEC);
++                if (fd < 0) continue;
++                if (pick_crtc(fd)) fd_ = fd;
++                else close(fd);
++            }
++            if (fd_ < 0) {
++                if (++tries_ > 5) failed_ = true;  // no display found: stop looking
++                return false;
++            }
++            return true;
++        }
++        return pick_crtc(fd_);
++    }
++
++    // The first CRTC that shows a picture; its index selects it for the vblank query.
++    bool pick_crtc(int fd) {
++        drm::CardRes res{};
++        if (ioctl(fd, drm::kGetResources, &res) != 0 || res.count_crtcs == 0 || res.count_crtcs > 16) return false;
++        uint32_t ids[16] = {};
++        drm::CardRes res2{};
++        res2.crtc_id_ptr = reinterpret_cast<uintptr_t>(ids);
++        res2.count_crtcs = res.count_crtcs;
++        if (ioctl(fd, drm::kGetResources, &res2) != 0) return false;
++        for (uint32_t i = 0; i < res.count_crtcs && i < 16; ++i) {
++            drm::Crtc c{};
++            c.crtc_id = ids[i];
++            if (ioctl(fd, drm::kGetCrtc, &c) != 0 || !c.mode_valid || c.mode.htotal == 0 || c.mode.vtotal == 0) continue;
++            const double hz = c.mode.clock * 1000.0 / (static_cast<double>(c.mode.htotal) * c.mode.vtotal);
++            if (hz < 20 || hz > 1000) continue;
++            period_ = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0 / hz));
++            type_bits_ = i == 0 ? 0 : i == 1 ? drm::kSecondary : (i << drm::kHighCrtcShift) & 0x3e;
++            return true;
++        }
++        return false;
++    }
++
++    int fd_ = -1;
++    int tries_ = 0;
++    bool failed_ = false;
++    unsigned type_bits_ = 0;
++    Clock::duration period_{};
++    Clock::time_point checked_{};
++};
++#endif
++
++#if defined(_WIN32)
++// The main display's refreshes as the desktop compositor (DWM) reports them, in its own clock
++// (QueryPerformanceCounter), converted to the pacer's clock through "now" in both.
++class DwmRefresh {
++    using Fn = HRESULT(WINAPI*)(HWND, DWM_TIMING_INFO*);  // dwmapi.dll is loaded when needed
++
++public:
++    bool read(Refresh& out) {
++        if (!fn_) {
++            if (tried_) return false;
++            tried_ = true;
++            HMODULE m = LoadLibraryA("dwmapi.dll");
++            fn_ = m ? reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(m, "DwmGetCompositionTimingInfo"))) : nullptr;
++            LARGE_INTEGER f;
++            QueryPerformanceFrequency(&f);
++            freq_ = static_cast<double>(f.QuadPart);
++            if (!fn_ || freq_ <= 0) return false;
++        }
++        DWM_TIMING_INFO t{};
++        t.cbSize = sizeof t;
++        if (fn_(nullptr, &t) != 0 || t.qpcRefreshPeriod == 0) return false;
++        LARGE_INTEGER q;
++        QueryPerformanceCounter(&q);
++        const auto now = Clock::now();
++        const double ago = (static_cast<double>(q.QuadPart) - static_cast<double>(t.qpcVBlank)) / freq_;
++        if (ago > 0.2 || ago < -0.2) return false;
++        out.last = now - std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(ago));
++        out.period = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(t.qpcRefreshPeriod / freq_));
++        return true;
++    }
++
++private:
++    Fn fn_ = nullptr;
++    bool tried_ = false;
++    double freq_ = 0;
++};
++using RefreshSource = DwmRefresh;
++#elif defined(__APPLE__)
++// The main display's refreshes from a display link (CoreVideo). Its time stamp says how far the
++// display is into the current refresh.
++class DisplayLinkRefresh {
++public:
++    ~DisplayLinkRefresh() {
++        if (link_) {
++            CVDisplayLinkStop(link_);
++            CVDisplayLinkRelease(link_);
++        }
++    }
++    bool read(Refresh& out) {
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"
++        if (!link_) {
++            if (tried_) return false;
++            tried_ = true;
++            if (CVDisplayLinkCreateWithActiveCGDisplays(&link_) != kCVReturnSuccess) return (link_ = nullptr), false;
++            CVDisplayLinkSetOutputCallback(link_, &DisplayLinkRefresh::tick, nullptr);
++            if (CVDisplayLinkStart(link_) != kCVReturnSuccess) return false;
++            mach_timebase_info(&tb_);
++        }
++        CVTimeStamp ts{};
++        ts.version = 0;
++        if (CVDisplayLinkGetCurrentTime(link_, &ts) != kCVReturnSuccess || !(ts.flags & kCVTimeStampVideoTimeValid) ||
++            ts.videoTimeScale <= 0 || ts.videoRefreshPeriod <= 0)
++            return false;
++#pragma clang diagnostic pop
++        const double scale = static_cast<double>(ts.videoTimeScale);
++        const double into = static_cast<double>(ts.videoTime % ts.videoRefreshPeriod) / scale;
++        const auto now = Clock::now();
++        const double host_ago =
++            (static_cast<double>(mach_absolute_time()) - static_cast<double>(ts.hostTime)) * tb_.numer / tb_.denom / 1e9;
++        out.last = now - std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(host_ago + into));
++        out.period = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(ts.videoRefreshPeriod / scale));
++        return true;
++    }
++
++private:
++    static CVReturn tick(CVDisplayLinkRef, const CVTimeStamp*, const CVTimeStamp*, CVOptionFlags, CVOptionFlags*, void*) {
++        return kCVReturnSuccess;
++    }
++    CVDisplayLinkRef link_ = nullptr;
++    bool tried_ = false;
++    mach_timebase_info_data_t tb_{1, 1};
++};
++using RefreshSource = DisplayLinkRefresh;
++#elif defined(__linux__)
++using RefreshSource = DrmRefresh;
++#endif
++
++}  // namespace steadyframe
 diff --git a/src/swapchain.c b/src/swapchain.c
-index a387d01..72cd7bd 100644
+index a387d01..3a14a7a 100644
 --- a/src/swapchain.c
 +++ b/src/swapchain.c
-@@ -175,6 +175,49 @@ VkResult afmf_sc_present_generated(struct afmf_device *dev, struct afmf_swapchai
+@@ -3,6 +3,7 @@
+  * (the hook only consumes the application's semaphores and queues the frame) or inline. */
+ 
+ #include "swapchain_internal.h"
++#include "sf_pacer.h"
+ 
+ /* The application's present, with the generated frame in front of it when one could be made. */
+ VkResult afmf_sc_present_generated(struct afmf_device *dev, struct afmf_swapchain *sc, VkQueue queue,
+@@ -175,6 +176,37 @@ VkResult afmf_sc_present_generated(struct afmf_device *dev, struct afmf_swapchai
      return res;
  }
  
@@ -66,50 +687,39 @@ index a387d01..72cd7bd 100644
 +    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 +}
 +
-+/* Decky-AFMF: caps the application's real frames at AFMF_MAX_BASE_FPS. Runs after the present has
-+ * been handed on, on the application's thread, so the wait delays the start of its next frame:
-+ * input is read after the wait rather than a stale frame being held back. The deadlines advance by
-+ * a fixed interval, so a slightly late frame is made up by the next one and the average is exact;
-+ * a frame later than a whole interval (loading, a hitch) restarts the schedule instead of letting
-+ * a burst of frames catch up. */
++/* Decky Smooth Frames: holds the application's real frames at the base frame rate limit with
++ * Steadyframe's pacer (src/sf_pacer.cpp): an absolute schedule with a precise wake-up. It waits
++ * right before the real frame is handed on, so real frames come at even intervals; the cadence is
++ * measured after the wait, and the generated frames, paced halfway between real ones, are even
++ * too. A frame later than a whole interval (loading, a hitch) starts the schedule again instead
++ * of letting a burst of frames catch up. */
 +static void limit_base_rate(struct afmf_swapchain *sc)
 +{
 +    uint32_t fps = afmf_live_max_base_fps();
 +    if (fps == 0) {
-+        sc->limit_armed = false;
++        if (sc->pacer != NULL)
++            sf_pacer_set_fps(sc->pacer, 0.0);
 +        return;
 +    }
-+    const int64_t interval = 1000000000LL / (int64_t)fps;
-+    int64_t now = monotonic_ns();
-+    if (!sc->limit_armed) {
-+        sc->limit_armed = true;
-+        sc->limit_next_ns = now + interval;
-+        AFMF_INFO("swapchain %p: base frame rate limited to %u fps", (void *)sc->handle, fps);
-+        return;
++    if (sc->pacer == NULL) {
++        sc->pacer = sf_pacer_new();
++        if (sc->pacer == NULL)
++            return;
++        AFMF_INFO("swapchain %p: base frame rate limited to %u fps (Steadyframe pacer)", (void *)sc->handle, fps);
 +    }
-+    if (now > sc->limit_next_ns + interval) {
-+        sc->limit_next_ns = now + interval;
-+        return;
-+    }
-+    if (now < sc->limit_next_ns) {
-+        struct timespec until = {
-+            .tv_sec = (time_t)(sc->limit_next_ns / 1000000000LL),
-+            .tv_nsec = (long)(sc->limit_next_ns % 1000000000LL),
-+        };
-+        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &until, NULL) == EINTR) {
-+        }
-+    }
-+    sc->limit_next_ns += interval;
++    sf_pacer_set_fps(sc->pacer, (double)fps);
++    sf_pacer_wait(sc->pacer);
 +}
 +
  VkResult afmf_swapchain_present(struct afmf_device *dev, VkQueue queue, const VkPresentInfoKHR *info)
  {
      pthread_mutex_lock(&dev->lock);
-@@ -192,9 +235,14 @@ VkResult afmf_swapchain_present(struct afmf_device *dev, VkQueue queue, const Vk
+@@ -192,9 +224,14 @@ VkResult afmf_swapchain_present(struct afmf_device *dev, VkQueue queue, const Vk
          return afmf_device_queue_present(dev, queue, info);
      }
  
 +    afmf_live_poll(monotonic_ns());
++    limit_base_rate(sc);
      uint64_t ordinal = afmf_sc_update_cadence(dev, sc);
      uint32_t family;
 +    VkResult res;
@@ -119,7 +729,6 @@ index a387d01..72cd7bd 100644
 +        res = afmf_device_queue_present(dev, queue, info);
 +    else
 +        res = afmf_sc_present_generated(dev, sc, queue, family, info, ordinal);
-+    limit_base_rate(sc);
 +    return res;
  }
 diff --git a/src/swapchain_cadence.c b/src/swapchain_cadence.c
@@ -224,8 +833,28 @@ index 5a309ec..1482c38 100644
          if (!sc->under_floor && frame_ms > floor_ms)
              sc->under_floor = true;
          else if (sc->under_floor && frame_ms < 0.9 * floor_ms) {
+diff --git a/src/swapchain_destroy.c b/src/swapchain_destroy.c
+index 6ce08b5..e301b82 100644
+--- a/src/swapchain_destroy.c
++++ b/src/swapchain_destroy.c
+@@ -1,6 +1,7 @@
+ /* The swapchain's end: its report, its resources, and what the device's destruction leaves. */
+ 
+ #include "swapchain_internal.h"
++#include "sf_pacer.h"
+ 
+ static void report_and_free(struct afmf_device *dev, struct afmf_swapchain *sc)
+ {
+@@ -19,6 +20,7 @@ static void report_and_free(struct afmf_device *dev, struct afmf_swapchain *sc)
+     pthread_mutex_destroy(&sc->job_lock);
+     pthread_mutex_destroy(&sc->wsi_lock);
+     pthread_mutex_destroy(&sc->wsi_turn);
++    sf_pacer_free(sc->pacer);
+     free(sc);
+ }
+ 
 diff --git a/src/swapchain_internal.h b/src/swapchain_internal.h
-index 9f76d80..37f5668 100644
+index 9f76d80..9da2b76 100644
 --- a/src/swapchain_internal.h
 +++ b/src/swapchain_internal.h
 @@ -64,6 +64,8 @@ struct afmf_present_job {
@@ -249,15 +878,13 @@ index 9f76d80..37f5668 100644
  struct afmf_swapchain {
      VkSwapchainKHR handle;
      VkFormat format;
-@@ -152,6 +159,11 @@ struct afmf_swapchain {
+@@ -152,6 +159,9 @@ struct afmf_swapchain {
      bool under_floor; /* the real frame rate is below AFMF_MIN_FPS: no companions until it clears it by a margin */
      uint64_t reduced_frames; /* presents that went out without a companion because of the step */
      double frame_ms_ema; /* smoothed time between the application's presents, for pacing */
-+    /* Decky-AFMF base frame rate limiter: when the application's next present is due
-+     * (CLOCK_MONOTONIC, ns). Touched only in the present hook, which Vulkan serialises per
-+     * swapchain. */
-+    int64_t limit_next_ns;
-+    bool limit_armed;
++    /* Decky Smooth Frames base frame rate limiter (Steadyframe's pacer, src/sf_pacer.h). Touched
++     * only in the present hook, which Vulkan serialises per swapchain. */
++    struct sf_pacer *pacer;
  
      /* Presentation thread. Under Proton each vkQueuePresentKHR measured 170-400 us of host time
       * on the application's thread; both presents (and the spare refill) run here instead, and
