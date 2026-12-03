@@ -367,8 +367,9 @@ function parsePerfState(data: ArrayBuffer | Uint8Array | string): PerfState {
   const perApp = sub(sub(state, 2), 2);
   const profile = state.get(4)?.[0];
   return {
-    // is_fps_limit_enabled when Steam sends it; otherwise a frame limit value counts as on
-    fpsLimitEnabled: perApp?.has(10) ? num(perApp, 10) !== 0 : num(perApp, 2) > 0,
+    // is_fps_limit_enabled; protobuf leaves out false values, so a missing field means off (the
+    // frame limit value stays set while "Disable Frame Limit" is on and says nothing)
+    fpsLimitEnabled: num(perApp, 10) !== 0,
     raw: perApp ? [...perApp.keys()].sort((a, b) => a - b).map((k) => `${k}=${num(perApp, k)}`).join(" ") : "none",
     fpsLimit: num(perApp, 2),
     hz: num(perApp, 13),
@@ -419,7 +420,8 @@ let fallbackLimit = false; // Steam's frame limit seen another way (the live sta
 
 function syncSteamPause() {
   const app = Router.MainRunningApp?.appid ? String(Router.MainRunningApp.appid) : null;
-  const want = app && (perfState?.fpsLimitEnabled || fallbackLimit) ? app : null;
+  // Steam's settings decide; the fallback only counts when Steam has not reported them
+  const want = app && (perfState ? perfState.fpsLimitEnabled : fallbackLimit) ? app : null;
   if (want === pausedApp) return;
   if (pausedApp) setSteamPaused(pausedApp, false).catch(() => {});
   if (want) setSteamPaused(want, true).catch(() => {});
@@ -539,7 +541,7 @@ function SteamPerfWarnings({
     </PanelSectionRow>
   );
 
-  if (perf?.fpsLimitEnabled || limitSeen) {
+  if (perf ? perf.fpsLimitEnabled : limitSeen) {
     const fps = perf?.fpsLimit || steamLimit || 0;
     return (
       <PanelSectionRow>

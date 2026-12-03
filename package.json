@@ -1,6 +1,6 @@
 {
   "name": "decky-smooth-frames",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Driver-style frame generation for the Steam Deck (afmf-linux) with optional FSR 1 scaling: per-game toggle, live status, base frame rate limiter.",
   "type": "module",
   "scripts": {
