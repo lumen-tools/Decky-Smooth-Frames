@@ -24,6 +24,8 @@ interface Profile {
   fast_motion: "repeat" | "blend";
   // base frame rate limit (0 = off)
   limit: number;
+  // how MangoHud's limiter holds the real frames: early = smoothest, late = lowest latency
+  limit_method: "early" | "late";
   // scaling with FSR 1, as in AMD's RSR
   scaling: "off" | "fsr";
   scale_mode: "auto" | "custom";
@@ -36,6 +38,7 @@ interface LayerStatus {
   version: string | null;
   wrapper: string;
   deck_model: "lcd" | "oled" | null;
+  mangohud?: boolean; // MangoHud's Vulkan layer is installed: it holds the real frames
   error: string | null;
 }
 
@@ -94,6 +97,7 @@ interface Live {
   no_image_pct?: number;
   min_fps?: number;
   limit?: number;
+  mangohud?: boolean; // this session's real frames are held by MangoHud
   restart_needed?: boolean;
   anti_cheat?: boolean; // the game's folder holds anti-cheat files
   anti_cheat_allowed?: boolean; // the user allowed it (in Smooth Frames or LS Deck)
@@ -416,7 +420,18 @@ function describe(live: Live | null, enabled: boolean, launchOk: boolean): { ton
     case "passthrough":
       return { tone: "red", title: "Pass-through – no frame generation", detail: live.reason ? `Reason: ${live.reason}` : undefined };
     case "active":
-      return { tone: "green", title: "Active – generating frames", detail: fps };
+      // MangoHud should hold the real frames at the limit; clearly more means it is not in front
+      if (live.mangohud && (live.limit ?? 0) > 0 && (live.real_fps ?? 0) > (live.limit ?? 0) * 1.15)
+        return {
+          tone: "yellow",
+          title: "Active – MangoHud does not hold the real frames",
+          detail: `${fps}. The limit of ${live.limit} FPS does not reach the real frames in this game; please report it.`,
+        };
+      return {
+        tone: "green",
+        title: "Active – generating frames",
+        detail: live.mangohud && (live.limit ?? 0) > 0 ? `${fps}, real frames held by MangoHud` : fps,
+      };
     case "partial": {
       let why = "";
       if ((live.governor_step ?? 0) >= 2) why = ` GPU busy: only every ${live.governor_step}. frame gets a generated frame.`;
@@ -539,16 +554,27 @@ function limitText(v: number): string {
   return `Limits the game's real (base) frames to ${v} FPS. Frame generation doubles them: ${v} → ${v * 2} FPS on screen. Applies instantly, only while Smooth Frames is on.`;
 }
 
+const METHOD_OPTIONS = [
+  { data: "early" as const, label: "Early – smoothest" },
+  { data: "late" as const, label: "Late – lowest latency" },
+];
+
 function LimitControl({
   value,
   fallback,
   onChange,
   disabled,
+  method,
+  onMethod,
+  mangohud,
 }: {
   value: number;
   fallback: number;
   onChange: (v: number, slider: boolean) => void;
   disabled?: boolean;
+  method: "early" | "late";
+  onMethod: (m: "early" | "late") => void;
+  mangohud: boolean;
 }) {
   const [v, setV] = useState(value);
   useEffect(() => setV(value), [value]);
@@ -587,6 +613,25 @@ function LimitControl({
           />
         </PanelSectionRow>
       )}
+      {enabled && mangohud && (
+        <PanelSectionRow>
+          <DropdownItem
+            label="Method"
+            description="MangoHud holds the real frames, in front of frame generation."
+            rgOptions={METHOD_OPTIONS}
+            selectedOption={method}
+            disabled={disabled}
+            onChange={(o: { data: "early" | "late" }) => onMethod(o.data)}
+          />
+        </PanelSectionRow>
+      )}
+      {enabled && !mangohud && (
+        <PanelSectionRow>
+          <div style={{ fontSize: "12px", color: "#b8bcbf" }}>
+            MangoHud is not installed, so the plugin's own limiter holds the real frames (like Early).
+          </div>
+        </PanelSectionRow>
+      )}
     </>
   );
 }
@@ -600,8 +645,10 @@ function GameSettings({
   running,
   onCompare,
   disabled,
+  mangohud,
 }: {
   disabled?: boolean;
+  mangohud: boolean;
   profile: Profile;
   onChange: (p: Profile) => void;
   onReset: () => void;
@@ -630,7 +677,17 @@ function GameSettings({
           onChange={(v) => set("fg", v)}
         />
       </PanelSectionRow>
-      {p.fg && <LimitControl value={p.limit} fallback={fallback} disabled={disabled} onChange={(v, slider) => set("limit", v, slider)} />}
+      {p.fg && (
+        <LimitControl
+          value={p.limit}
+          fallback={fallback}
+          disabled={disabled}
+          onChange={(v, slider) => set("limit", v, slider)}
+          method={p.limit_method ?? "early"}
+          onMethod={(m) => set("limit_method", m)}
+          mangohud={mangohud}
+        />
+      )}
       {p.fg && (
         <PanelSectionRow>
           <ToggleField
@@ -830,7 +887,7 @@ function useProfileEditor(profile: Profile, onChange: (p: Profile) => void) {
   return [p, set, patch] as const;
 }
 
-const FG_KEYS: (keyof Profile)[] = ["fg", "search_mode", "performance_mode", "fast_motion", "limit"];
+const FG_KEYS: (keyof Profile)[] = ["fg", "search_mode", "performance_mode", "fast_motion", "limit", "limit_method"];
 const SCALING_KEYS: (keyof Profile)[] = ["scaling", "scale_mode", "scale_factor", "sharpness"];
 
 // ---------------------------------------------------------------------------------------------
@@ -1051,6 +1108,7 @@ function Content() {
         {app && game?.enabled && (
           <GameSettings
             disabled={acBlocked}
+            mangohud={!!status?.mangohud}
             deck={status?.deck_model ?? null}
             profile={game.profile}
             onChange={saveKeys(FG_KEYS)}

@@ -16,6 +16,13 @@ folder (`licenses/`).
   Copyright (c) Advanced Micro Devices, Inc. (see `NOTICE.fidelityfx.md` and
   `LICENSE.fidelityfx.txt` shipped with afmf-linux)
 
+## MangoHud (used, not bundled)
+
+The real frames are held by [MangoHud](https://github.com/flightlessmango/MangoHud)'s frame limiter
+(MIT License) when MangoHud is installed on the system (SteamOS ships it). The plugin only writes
+MangoHud's settings (`fps_limit`, `fps_limit_method`, `no_display`) and sets `MANGOHUD=1`; MangoHud
+itself is not part of the plugin.
+
 ## lumen-tools' frame pacer (in the bundled layer)
 
 The base frame rate limiter lumen-tools' own frame pacer (`pacer.hpp` and `vblank.hpp`, copied into the patch as

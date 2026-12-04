@@ -48,9 +48,15 @@ Resolution, renders the game smaller and scales it up before frame generation.
 - **Frame rate limit** for the game's real (base) frames, like Radeon Chill next to AFMF on
   Windows: on the Steam Deck's screen (no VRR) half the refresh rate lets frame generation fill every refresh
   (default 30 on the 60 Hz LCD, 45 on the 90 Hz OLED). Docked to a VRR monitor you can raise it or
-  switch it off. Just on/off and the frame rate, nothing else to set. The limiter lives inside the
-  layer (the same pacer as in LS Deck): an absolute schedule with a precise wake-up, lined up with the display's refreshes, so every real frame, and the
-  generated one between two of them, stays on screen equally long: a flat frame time graph.
+  switch it off. On/off, the frame rate and the **Method**. With MangoHud installed (SteamOS has
+  it), **MangoHud's limiter** holds the real frames: *Early* (smoothest frame times) or *Late*
+  (lowest latency). The plugin loads MangoHud in front of frame generation (MangoHud joins as the
+  implicit layer it is, frame generation as an explicit layer, which the Vulkan loader always
+  puts behind implicit layers), so MangoHud only ever sees the real frames; the live status says
+  "real frames held by MangoHud" and warns if a game gets more real frames than the limit. Changes
+  apply while the game runs (MangoHud re-reads its settings file). Without MangoHud, the layer's
+  own pacer holds them: an absolute schedule with a precise wake-up, lined up with the display's
+  refreshes.
   afmf-linux's minimum frame rate follows the limit (15 % below it), so a game held at its limit
   keeps generating frames. The limit only applies while Smooth Frames is on.
 - **Steam's frame limit must be off**: Steam's own frame limit counts generated frames too and
