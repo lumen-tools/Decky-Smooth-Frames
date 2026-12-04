@@ -234,6 +234,82 @@ def reset_anti_cheat():
 def game_frame_generation(appid):
     """"fsr" or "xess" if the game ships its own frame generation as DLLs, else ""."""
     return _scan_game(appid)["frame_generation"]
+
+# Steam's launch options of every game, from localconfig.vdf of every Steam account on the Deck:
+# lets a plugin find the games that still carry its launch option, whatever its own settings say
+# (Steam writes the file with some delay; shortcuts are not in it).
+def _lt_vdf_tokens(text):
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c in "{}":
+            yield c == "{"  # True: open, False: close
+            i += 1
+        elif c == '"':
+            j, out = i + 1, []
+            while j < n and text[j] != '"':
+                if text[j] == "\\" and j + 1 < n:
+                    j += 1
+                out.append(text[j])
+                j += 1
+            yield "".join(out)
+            i = j + 1
+        elif c == "/" and text.startswith("//", i):
+            i = text.find("\n", i)
+            i = n if i < 0 else i
+        else:
+            i += 1
+
+
+def steam_launch_options():
+    """{appid: launch options} of every Steam game that has some."""
+    found, seen = {}, set()
+    for root in _STEAM_ROOTS:
+        userdata = os.path.join(root, "userdata")
+        try:
+            users = os.listdir(userdata)
+        except OSError:
+            continue
+        for user in users:
+            path = os.path.join(userdata, user, "config", "localconfig.vdf")
+            real = os.path.realpath(path)
+            if real in seen or not os.path.isfile(path):
+                continue
+            seen.add(real)
+            try:
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    tokens = list(_lt_vdf_tokens(fh.read()))
+            except OSError:
+                continue
+            stack, i = [], 0
+            while i < len(tokens):
+                t = tokens[i]
+                nxt = tokens[i + 1] if i + 1 < len(tokens) else None
+                if t is False:
+                    if stack:
+                        stack.pop()
+                    i += 1
+                elif isinstance(t, str) and nxt is True:
+                    stack.append(t)
+                    i += 2
+                elif isinstance(t, str) and isinstance(nxt, str):
+                    if t.lower() == "launchoptions" and nxt and stack and stack[-1].isdigit():
+                        found[stack[-1]] = nxt
+                    i += 2
+                else:
+                    i += 1
+    return found
+
+
+def games_with_launch_option_part(marker):
+    """App ids whose launch options contain marker (e.g. a plugin's wrapper name)."""
+    return sorted((a for a, o in steam_launch_options().items() if marker in o), key=int)
+
+
+def plugin_running(plugin):
+    """Whether another lumen-tools plugin wrote its shared status in the last 30 s."""
+    return any(d.get("plugin") == plugin for d in shared_read(""))
+
 # --- lumen-tools shared status (end) ---
 
 LAYER_VERSION = "1.3.1"
@@ -596,6 +672,9 @@ if [ "$on" = 1 ] && [ "$mangohud" = 1 ] && [ -n "$mangoconf" ]; then
     export VK_LAYER_PATH="$EXPLICIT_DIR${VK_LAYER_PATH:+:$VK_LAYER_PATH}"
     export VK_INSTANCE_LAYERS="__LAYER_NAME__${VK_INSTANCE_LAYERS:+:$VK_INSTANCE_LAYERS}"
   fi
+elif [ "$scaling" = 1 ] && [ "${MANGOHUD:-0}" = 1 ]; then
+  # MangoHud requested from outside (e.g. Decky Mango Limiter): MAKO's launcher keeps it, in front
+  export MAKO_MANGOHUD_REAL_FRAMES=1
 fi
 
 # Session marker for the plugin's live status. exec keeps this PID for the game (or Proton).
@@ -1394,10 +1473,17 @@ class Plugin:
         return True
 
     async def list_games(self) -> list:
-        return [
+        games = [
             {"appid": a, "name": g["name"], "enabled": g["enabled"]}
             for a, g in sorted(self.store.data["games"].items(), key=lambda kv: kv[1]["name"].lower())
         ]
+        # games whose launch options in Steam still call the wrapper, also if the plugin's list
+        # lost them: "Remove from all games" finds them too
+        known = {g["appid"] for g in games}
+        for appid in await self._run(games_with_launch_option_part, "smooth-frames-run"):
+            if appid not in known:
+                games.append({"appid": appid, "name": "", "enabled": True})
+        return games
 
     async def get_live_status(self, appid) -> dict:
         appid = valid_appid(appid)
