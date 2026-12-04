@@ -34,7 +34,7 @@ import time
 import decky
 
 # --- lumen-tools shared status (begin) ---
-# The Decky plugins by lumen-tools (Decky Smooth Frames, LS Deck, DeckGlass)
+# The Decky plugins by lumen-tools (Steadyframe Limiter, Decky Smooth Frames, LS Deck, DeckGlass)
 # tell each other what they do in which game, so that nothing runs twice. Every plugin writes
 # ~/.local/share/lumen-tools/deck/<plugin>.json and reads the files of the others:
 #   {"plugin": "ls-deck", "name": "LS Deck", "time": <seconds since 1970>,
