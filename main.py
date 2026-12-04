@@ -6,7 +6,7 @@ Installs the plugin's own build of the open-source afmf-linux Vulkan layer
 settings and writes the small wrapper script that Steam's launch options call. No root needed.
 
 The bundled build adds one thing to afmf-linux 1.3.1: AFMF_MAX_BASE_FPS, a limiter for the game's
-real frames (the pacer of Steadyframe Limiter, lined up with the display's refreshes), plus a
+real frames (the plugin's own pacer, lined up with the display's refreshes), plus a
 control file to switch generation and the limit while a game runs
 (patches/afmf-linux-1.3.1-smooth-frames.patch). It is registered under its own layer name and its
 own enable variable, so an upstream afmf-linux installed by other tools never loads alongside it.
@@ -34,7 +34,7 @@ import time
 import decky
 
 # --- lumen-tools shared status (begin) ---
-# The Decky plugins by lumen-tools (Steadyframe Limiter, Decky Smooth Frames, LS Deck, DeckGlass)
+# The Decky plugins by lumen-tools (Decky Smooth Frames, LS Deck, DeckGlass)
 # tell each other what they do in which game, so that nothing runs twice. Every plugin writes
 # ~/.local/share/lumen-tools/deck/<plugin>.json and reads the files of the others:
 #   {"plugin": "ls-deck", "name": "LS Deck", "time": <seconds since 1970>,
@@ -55,14 +55,20 @@ def shared_write(plugin, name, games, **extra):
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         _json.dump(data, fh)
-    if os.geteuid() == 0:  # Decky may run the backend as root: the files belong to the user
-        st = os.stat(decky.DECKY_USER_HOME)
-        for p in (os.path.dirname(SHARED_DIR), SHARED_DIR, tmp):
-            try:
-                os.chown(p, st.st_uid, st.st_gid)
-            except OSError:
-                pass
+    _shared_own(os.path.dirname(SHARED_DIR), SHARED_DIR, tmp)
     os.replace(tmp, path)
+
+
+def _shared_own(*paths):
+    """Decky may run the backend as root: the shared files belong to the user."""
+    if os.geteuid() != 0:
+        return
+    st = os.stat(decky.DECKY_USER_HOME)
+    for p in paths:
+        try:
+            os.chown(p, st.st_uid, st.st_gid)
+        except OSError:
+            pass
 
 
 def shared_read(own):
@@ -101,8 +107,10 @@ def shared_remove(plugin):
     except OSError:
         pass
 
-# Anti-cheat: a game whose folder holds EasyAntiCheat, BattlEye or similar files gets a hint in the
-# plugins (Vulkan layers like these are common on Linux, but no anti-cheat promises to allow them).
+# Anti-cheat: a game whose folder holds EasyAntiCheat, BattlEye or similar files is left untouched
+# by the plugins until the user allows it for that game, at their own risk (Vulkan layers like these
+# are common on Linux, but no anti-cheat promises to allow them). The allowance is shared by all
+# plugins: ~/.local/share/lumen-tools/deck/anti-cheat-ok/<appid>.
 ANTI_CHEAT_MARKERS = ("easyanticheat", "battleye", "beservice.exe", "beservice_x64.exe", "start_protected_game.exe",
                       "eaanticheat.gameservicelauncher.exe", "anticheat", "nprotect", "xigncode", "gameguard", "vgk.sys",
                       "mhypbase.dll")
@@ -143,7 +151,7 @@ def steam_install_dir(appid):
 
 
 # A game's own frame generation, shipped as DLLs next to the game: under Proton it shows real and
-# generated frames itself, so a limiter outside the game (Steadyframe, Steam's) holds the frames on
+# generated frames itself, so a limiter outside the game (e.g. Steam's) holds the frames on
 # screen, not the real ones. The plugins then point to the game's own frame limit.
 FRAME_GENERATION_FILES = {
     "amd_fidelityfx_dx12.dll": "fsr", "amd_fidelityfx_loader_dx12.dll": "fsr",
@@ -178,6 +186,49 @@ def _scan_game(appid):
 def has_anti_cheat(appid):
     """True if the game's folder (up to 3 levels deep) holds files of a known anti-cheat."""
     return _scan_game(appid)["anti_cheat"]
+
+
+ANTI_CHEAT_OK_DIR = os.path.join(SHARED_DIR, "anti-cheat-ok")
+
+
+def anti_cheat_allowed(appid):
+    """The user allowed the plugins in this anti-cheat game (in any of them)."""
+    return os.path.exists(os.path.join(ANTI_CHEAT_OK_DIR, str(int(appid))))
+
+
+def anti_cheat_blocked(appid):
+    """The game uses anti-cheat and the user has not allowed the plugins in it: they leave it untouched."""
+    return has_anti_cheat(appid) and not anti_cheat_allowed(appid)
+
+
+def set_anti_cheat_allowed(appid, allowed):
+    path = os.path.join(ANTI_CHEAT_OK_DIR, str(int(appid)))
+    if allowed:
+        os.makedirs(ANTI_CHEAT_OK_DIR, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("Allowed although the game uses anti-cheat, at the user's own risk.\n")
+        _shared_own(os.path.dirname(SHARED_DIR), SHARED_DIR, ANTI_CHEAT_OK_DIR, path)
+    else:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def anti_cheat_allowed_games():
+    """The app ids of all anti-cheat games the user allowed."""
+    try:
+        return sorted(n for n in os.listdir(ANTI_CHEAT_OK_DIR) if n.isdigit())
+    except OSError:
+        return []
+
+
+def reset_anti_cheat():
+    """All anti-cheat games are left untouched again. Returns how many were allowed."""
+    games = anti_cheat_allowed_games()
+    for appid in games:
+        set_anti_cheat_allowed(appid, False)
+    return len(games)
 
 
 def game_frame_generation(appid):
@@ -510,9 +561,8 @@ class Store:
         self.migrated_from_old_name = False
         # Compare (A/B): real frames only at the same limit, for the running session only
         self.compare = {}  # appid -> session start
-        # Steam's own frame limit is on for these games (reported by the frontend): frame generation
-        # and the limit pause there, so two limiters never fight; the settings stay
-        self.steam_paused = set()
+        # enabled games with anti-cheat the user has not allowed (written by write_env_files)
+        self.blocked = set()
 
     def compare_active(self, appid: str) -> bool:
         start = self.compare.get(appid)
@@ -574,14 +624,16 @@ class Store:
         # The wrapper falls back to default.env for an unknown app id: off.
         off = profile_to_env({}, "0", enabled=False)
         wanted = {"default.env": off}
+        # games with anti-cheat the user has not allowed: the layer is not loaded at all
+        self.blocked = {a for a, g in self.data["games"].items() if g["enabled"] and anti_cheat_blocked(a)}
         for appid, g in self.data["games"].items():
-            wanted[f"{appid}.env"] = profile_to_env(g["profile"], appid, g["enabled"])
+            wanted[f"{appid}.env"] = profile_to_env(g["profile"], appid, g["enabled"] and appid not in self.blocked)
         for name, content in wanted.items():
-            _atomic_write(os.path.join(ENV_DIR, name), content.encode("utf-8"))
+            _write_if_changed(os.path.join(ENV_DIR, name), content.encode("utf-8"))
         os.makedirs(CONTROL_DIR, exist_ok=True)
         for appid, g in self.data["games"].items():
             # the limit belongs to frame generation: switched off, the game runs untouched
-            on = g["enabled"] and g["profile"]["fg"] and appid not in self.steam_paused
+            on = g["enabled"] and g["profile"]["fg"] and appid not in self.blocked
             if on and self.compare_active(appid):
                 # Compare: no generated frames, the limit stays
                 control = f"0 {g['profile']['limit']}\n"
@@ -599,7 +651,7 @@ class Store:
         parts = ["# Generated by Decky Smooth Frames. Edits are overwritten; use the plugin instead.",
                  "version = 2", "", "[global]", "allow_fp16 = true"]
         for appid, g in sorted(self.data["games"].items()):
-            if g["enabled"] and g["profile"]["scaling"] != "off":
+            if g["enabled"] and g["profile"]["scaling"] != "off" and appid not in self.blocked:
                 parts += ["", profile_to_mako(appid, g["profile"]).rstrip("\n")]
         mako = ("\n".join(parts) + "\n").encode("utf-8")
         try:
@@ -613,17 +665,17 @@ class Store:
         # has the old launch option somewhere.
         for name in os.listdir(ENV_DIR):
             if name.endswith(".env") and name not in wanted:
-                _atomic_write(os.path.join(ENV_DIR, name), off.encode())
+                _write_if_changed(os.path.join(ENV_DIR, name), off.encode())
         self.tell_others()
 
     def tell_others(self):
         """Smooth Frames' part of the shared status: where it generates frames and holds the real ones."""
         games = {}
         for appid, g in self.data["games"].items():
-            if not g["enabled"]:
+            if not g["enabled"] or appid in self.blocked:
                 continue
             p = g["profile"]
-            fg = p["fg"] and appid not in self.steam_paused
+            fg = p["fg"]
             compare = fg and self.compare_active(appid)
             limit = p["limit"] if fg else 0
             games[appid] = {
@@ -636,34 +688,6 @@ class Store:
             shared_write("smooth-frames", "Decky Smooth Frames", games)
         except OSError as err:
             decky.logger.error(f"shared status: {err}")
-
-
-def external_display() -> bool:
-    """True while an external display is connected (the Deck then shows games there)."""
-    try:
-        for name in os.listdir("/sys/class/drm"):
-            if "-" not in name or "eDP" in name or "Writeback" in name:
-                continue
-            with open(os.path.join("/sys/class/drm", name, "status"), encoding="utf-8") as fh:
-                if fh.read().strip() == "connected":
-                    return True
-    except OSError:
-        pass
-    return False
-
-
-def steadyframe_limit(appid: str) -> int:
-    """The frame rate Steadyframe Limiter holds this game at while Smooth Frames does not limit it (0: none)."""
-    for data in shared_read("smooth-frames"):
-        if data.get("plugin") != "steadyframe":
-            continue
-        g = data["games"].get(str(appid))
-        src = g if isinstance(g, dict) else data.get("global") if isinstance(data.get("global"), dict) else {}
-        try:
-            return int(round(float(src.get("limit") or 0)))
-        except (TypeError, ValueError):
-            return 0
-    return 0
 
 
 def write_wrapper():
@@ -1127,11 +1151,12 @@ class Plugin:
         decky.logger.info("Decky Smooth Frames ready")
 
     async def _tell(self):
-        """The shared status is rewritten every 10 s, so the other plugins see Smooth Frames runs."""
+        """Every 10 s: the shared status (the other plugins see Smooth Frames runs) and the files that
+        decide what runs in which game (an anti-cheat allowance may come from LS Deck)."""
         while True:
             await asyncio.sleep(10)
             try:
-                await self._run(self.store.tell_others)
+                await self._run(self.store.write_env_files)  # also picks up allowances made in LS Deck
             except Exception as err:  # noqa: BLE001
                 decky.logger.error(f"shared status: {err}")
 
@@ -1190,7 +1215,7 @@ class Plugin:
             "enabled": bool(g and g["enabled"]),
             "profile": self.store.effective_profile(appid),
             "compare": self.store.compare_active(appid),
-            "steam_paused": appid in self.store.steam_paused,
+            "anti_cheat_blocked": appid in self.store.blocked,
         }
 
     async def set_compare(self, appid, on: bool) -> dict:
@@ -1212,18 +1237,22 @@ class Plugin:
     async def get_game(self, appid) -> dict:
         return self._game_view(valid_appid(appid))
 
-    async def set_steam_paused(self, appid, paused: bool) -> dict:
-        """Steam's own frame limit is on (or off again) for this game: frame generation and the limit
-        pause while it is on. Applies at once in a running game through the control file."""
+    async def set_anti_cheat_allowed(self, appid, allowed: bool) -> dict:
+        """The user allows this anti-cheat game (at their own risk) or leaves it untouched again.
+        Shared with LS Deck. Applies at once in a running game; the layer loads from the next start."""
         appid = valid_appid(appid)
-        was = appid in self.store.steam_paused
-        if paused:
-            self.store.steam_paused.add(appid)
-        else:
-            self.store.steam_paused.discard(appid)
-        if was != bool(paused):
-            await self._run(self.store.write_env_files)
+        await self._run(set_anti_cheat_allowed, appid, bool(allowed))
+        await self._run(self.store.write_env_files)
         return self._game_view(appid)
+
+    async def get_anti_cheat_allowed_count(self) -> int:
+        return len(await self._run(anti_cheat_allowed_games))
+
+    async def reset_anti_cheat(self) -> int:
+        """Every anti-cheat game is left untouched again (in all lumen-tools plugins)."""
+        n = await self._run(reset_anti_cheat)
+        await self._run(self.store.write_env_files)
+        return n
 
     async def set_game_enabled(self, appid, name: str, enabled: bool) -> dict:
         appid = valid_appid(appid)
@@ -1283,9 +1312,11 @@ class Plugin:
             # settings changed after this session started: the running game still has the old ones
             if st.get("state") not in ("no_session", "error") and g and g["changed"] > st.get("start", 0) + 1:  # start has 1 s resolution
                 st["restart_needed"] = True
-            st["steadyframe_limit"] = await self._run(steadyframe_limit, appid)
-            st["external"] = await self._run(external_display)
             st["anti_cheat"] = await self._run(has_anti_cheat, appid)
+            st["anti_cheat_allowed"] = await self._run(anti_cheat_allowed, appid)
+            # DeckGlass' shader in this game (it also runs on every generated frame)
+            st["shader"] = next((g.get("shader") for g in await self._run(shared_game, "smooth-frames", appid)
+                                 if g.get("plugin") == "deckglass" and g.get("shader")), "")
             return st
         except Exception as err:  # noqa: BLE001
             decky.logger.error(f"live status failed: {err}")
