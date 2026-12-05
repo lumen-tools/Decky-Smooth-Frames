@@ -59,10 +59,14 @@ Resolution, renders the game smaller and scales it up before frame generation.
   refreshes.
   afmf-linux's minimum frame rate follows the limit (15 % below it), so a game held at its limit
   keeps generating frames. The limit only applies while Smooth Frames is on.
-- **Steam's frame limit must be off**: Steam's own frame limit counts generated frames too and
-  would fight the limit of the real frames. A box in the plugin reminds you: turn on *Disable Frame
-  Limit* in Steam (… → Performance) and set only the refresh rate there; the box names the rates
-  that fit the frames on screen (e.g. 60 Hz for 30 → 60 FPS).
+- **Steam's frame limit and refresh rate are set for you** (*Set Steam's refresh rate*, on by
+  default): Steam's own frame limit counts generated frames too and would fight the limit of the
+  real frames. While frames are generated, the plugin turns on *Disable Frame Limit* in Steam
+  (… → Performance) and sets the refresh rate that fits the frames on screen (e.g. 60 Hz for
+  30 → 60 FPS), on the built-in screen of the Deck or another SteamOS handheld. When the game ends,
+  Steam's settings go back to what they were. The base FPS slider only offers frame rates that fit
+  the screen, like Steam's own slider. With VRR on in Steam, only Steam's frame limit is turned off;
+  external displays are left alone (a box names the rates that fit).
 - **Games with anti-cheat stay untouched** (EasyAntiCheat, BattlEye and others, found by their
   files in the game's folder): Smooth Frames stays off in them, with a warning. *Use anyway (at
   your own risk)* allows one game, remembered (also in LS Deck); *Ignore all anti-cheat games
@@ -141,8 +145,8 @@ either.
 
 With frame generation, Steam's limit counts the frames on screen, generated ones included, so it would
 cut frame generation instead of holding the real frames, and two limiters would work against each other.
-So Smooth Frames needs Steam's limit off (*Disable Frame Limit*, … → Performance), and the plugin
-reminds you of it. Steam then only sets the refresh rate; the plugin names the ones that fit.
+So Smooth Frames turns Steam's limit off (*Disable Frame Limit*, … → Performance) and sets the
+refresh rate that fits while frames are generated (same code as Decky Mango Limiter).
 
 With frame generation off, Smooth Frames does not limit the game: use Steam's frame limit then. The performance overlay counts after the generated frames (about 60 with a base limit
 of 30 on the LCD, about 90 with 45 on the OLED).

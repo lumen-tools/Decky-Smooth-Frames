@@ -1,0 +1,700 @@
+// Steam's frame limit and refresh rate while frames are generated: taken over 1:1 from Decky Mango
+// Limiter 1.0.3 (same author, confirmed on the Deck), with the refresh rate fitted to the frames on
+// screen instead of the limit. Same file in Decky Smooth Frames and LS Deck.
+import { Router, findModuleExport } from "@decky/ui";
+import { callable } from "@decky/api";
+import { useEffect, useState } from "react";
+
+export const getSteamAuto = callable<[], boolean>("get_steam_auto");
+export const setSteamAuto = callable<[on: boolean], boolean>("set_steam_auto");
+const backendLog = callable<[message: string], void>("log");
+const log = (message: string) => {
+  console.log(`[Smooth Frames] ${message}`);
+  backendLog(message).catch(() => {});
+};
+const gamescopeState = callable<[], { refresh: number | null; fps_limit: number | null; output: number | null }>("gamescope_state");
+const enforceGamescope = callable<[hz: number], string[]>("enforce_gamescope");
+// limit: frames per second on screen in the running game (0: no frame generation running or no limit)
+const steamTarget = callable<[appid: string], { limit: number; auto: boolean; external: boolean }>("steam_target");
+
+function currentApp(): { appid: string; name: string } | null {
+  const app = Router.MainRunningApp;
+  if (!app || !app.appid) return null;
+  return { appid: String(app.appid), name: app.display_name || `App ${app.appid}` };
+}
+
+// ---------------------------------------------------------------------------------------------
+// which frame rates fit which refresh rates
+// ---------------------------------------------------------------------------------------------
+
+export function fits(fps: number, hz: number): boolean {
+  if (fps <= 0 || hz <= 0 || fps > hz * 1.005) return false;
+  const n = hz / fps;
+  const r = Math.round(n);
+  return r >= 1 && r <= 12 && Math.abs(n - r) / r < 0.005;
+}
+
+// The highest refresh rate the fps fit (each frame waits least for the next refresh), or 0.
+export function fittingRefresh(fps: number, rates: number[]): number {
+  return rates.filter((hz) => fits(fps, hz)).reduce((a, b) => Math.max(a, b), 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Steam's Performance settings (… → Performance): frame limit and refresh rate
+// ---------------------------------------------------------------------------------------------
+// While the plugin generates frames in the running game, it turns Steam's own frame limit off
+// ("Disable Frame Limit": Steam's limit counts generated frames too) and sets the refresh rate the
+// frames on screen fit (real frames x multiplier, the target with Adaptive, real frames only in Compare), in the profile Steam uses right now.
+// Only on the Deck's own screen. SteamClient.System.Perf is not documented by Valve: the messages
+// are built and read with Steam's own protobuf classes (CMsgSystemPerfUpdateSettings,
+// CMsgSystemPerfSettings, CMsgSystemPerfSettingsPerApp, CMsgSystemPerfState), found in its code by
+// their field accessors. Without them the plugin changes nothing in Steam. Every step is logged
+// to the plugin's log, so a failure on a Deck can be found.
+
+type MessageClass = (new () => any) & { deserializeBinary?: (data: Uint8Array) => any };
+
+const hasMethods = (e: any, names: string[]) => {
+  try {
+    return typeof e === "function" && !!e.prototype && names.every((n) => typeof e.prototype[n] === "function");
+  } catch {
+    return false;
+  }
+};
+
+let classes: { update?: MessageClass; settings?: MessageClass; perApp?: MessageClass; state?: MessageClass } | null = null;
+
+function steamClasses() {
+  if (classes) return classes;
+  const find = (names: string[]): MessageClass | undefined => {
+    try {
+      return findModuleExport((e: any) => hasMethods(e, names)) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  classes = {
+    update: find(["set_reset_to_default", "set_settings_delta", "set_gameid"]),
+    settings: find(["set_per_app", "per_app", "set_global"]),
+    perApp: find(["set_fps_limit", "set_is_fps_limit_enabled", "set_display_refresh_manual_hz"]),
+    state: find(["active_profile_game_id", "current_game_id", "limits", "settings"]),
+  };
+  log(`Steam message classes: ${Object.entries(classes).map(([k, v]) => `${k}=${v ? "found" : "missing"}`).join(", ")}`);
+  return classes;
+}
+
+// toObject() of Steam's classes uses snake_case; camelCase is accepted too.
+const pick = (o: any, snake: string) => o?.[snake] ?? o?.[snake.replace(/_([a-z])/g, (_, c) => c.toUpperCase())];
+
+interface PerfState {
+  currentGameId: string;
+  profileGameId: string; // the profile Steam uses now ("0" or "": the global one)
+  fpsLimitEnabled: boolean;
+  hz: number; // the refresh rate Steam sets for the built-in screen (0: not reported)
+  fpsLimit: number; // Steam's frame limit value (kept even while its limit is off)
+  hzMin: number;
+  hzMax: number;
+  vrr: boolean; // VRR is on in Steam (only with a display that supports it)
+}
+
+function readState(buffer: ArrayBuffer | Uint8Array): PerfState | null {
+  const State = steamClasses().state;
+  if (!State?.deserializeBinary) return null;
+  const obj = State.deserializeBinary(buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer)).toObject(false);
+  const perApp = pick(pick(obj, "settings"), "per_app") ?? {};
+  const limits = pick(obj, "limits") ?? {};
+  return {
+    currentGameId: String(pick(obj, "current_game_id") ?? ""),
+    profileGameId: String(pick(obj, "active_profile_game_id") ?? ""),
+    fpsLimitEnabled: !!pick(perApp, "is_fps_limit_enabled"),
+    hz: Number(pick(perApp, "display_refresh_manual_hz") ?? 0),
+    fpsLimit: Number(pick(perApp, "fps_limit") ?? 0),
+    hzMin: Number(pick(limits, "display_refresh_manual_hz_min") ?? 0),
+    hzMax: Number(pick(limits, "display_refresh_manual_hz_max") ?? 0),
+    vrr: !!pick(perApp, "is_vrr_enabled") && pick(limits, "is_vrr_supported") !== false,
+  };
+}
+
+// Steam's own store of these settings (made by Steam's Performance menu) also holds the state:
+// used until Steam reports a change, since it only reports its settings when they change.
+function perfStore(): any {
+  const w = window as any;
+  if (w.SystemPerfStore) return w.SystemPerfStore;
+  try {
+    return findModuleExport((e: any) => e?.prototype?.SetSplitScalingScaler && e?.Get)?.Get();
+  } catch {
+    return null;
+  }
+}
+
+function stateFromStore(): PerfState | null {
+  try {
+    let o = perfStore()?.msgState;
+    if (!o) return null;
+    if (typeof o.toObject === "function") o = o.toObject(false);
+    const perApp = pick(pick(o, "settings"), "per_app") ?? {};
+    const limits = pick(o, "limits") ?? {};
+    return {
+      currentGameId: String(pick(o, "current_game_id") ?? ""),
+      profileGameId: String(pick(o, "active_profile_game_id") ?? ""),
+      fpsLimitEnabled: !!pick(perApp, "is_fps_limit_enabled"),
+      hz: Number(pick(perApp, "display_refresh_manual_hz") ?? 0),
+      fpsLimit: Number(pick(perApp, "fps_limit") ?? 0),
+      hzMin: Number(pick(limits, "display_refresh_manual_hz_min") ?? 0),
+      hzMax: Number(pick(limits, "display_refresh_manual_hz_max") ?? 0),
+      vrr: !!pick(perApp, "is_vrr_enabled") && pick(limits, "is_vrr_supported") !== false,
+    };
+  } catch {
+    return null;
+  }
+}
+
+// Names of the methods an object offers (for the log: Steam renames things between versions).
+function methodNames(o: any, re: RegExp): string {
+  const out = new Set<string>();
+  for (let p = o; p && p !== Object.prototype; p = Object.getPrototypeOf(p))
+    for (const n of Object.getOwnPropertyNames(p)) {
+      try {
+        if (re.test(n) && typeof o[n] === "function") out.add(n);
+      } catch {
+        /* getter that throws */
+      }
+    }
+  return [...out].sort().join(",") || "none";
+}
+
+let loggedSteamApi = false;
+let lastTarget = "";
+let lastSent = 0;
+let pendingLimit = 0;
+let waitLogged = "";
+
+// Steam's game id of a running app: the app id for Steam games, a 64-bit id for non-Steam shortcuts.
+function isRunningGame(gameId: string, appid: string): boolean {
+  if (!gameId || gameId === "0") return false;
+  if (gameId === appid) return true;
+  try {
+    return BigInt(gameId) === ((BigInt(appid) << 32n) | 0x02000000n);
+  } catch {
+    return false;
+  }
+}
+let pendingSince = 0;
+
+// Fills per_app of an update: Steam's frame limit off and the refresh rate. False if a setter is missing.
+function fillPerApp(perApp: any, hz: number): boolean {
+  if (typeof perApp?.set_is_fps_limit_enabled !== "function") return false;
+  perApp.set_is_fps_limit_enabled(false);
+  if (hz > 0) {
+    if (typeof perApp.set_display_refresh_manual_hz !== "function") return false;
+    perApp.set_display_refresh_manual_hz(hz);
+  }
+  return true;
+}
+
+// CMsgSystemPerfUpdateSettings { gameid, settings_delta { per_app { is_fps_limit_enabled = false,
+// display_refresh_manual_hz = hz } } }, as base64 like Steam's own menu sends it. null: not possible.
+// First through Steam's own store (as its Performance menu does), else with its message classes.
+function buildUpdate(gameId: string, hz: number): string | null {
+  const store = perfStore();
+  if (!loggedSteamApi) {
+    loggedSteamApi = true;
+    log(`Perf store: ${store ? methodNames(store, /^[A-Z]/) : "missing"}`);
+  }
+  if (typeof store?.CreateSettingsUpdateRequest === "function") {
+    const req = store.CreateSettingsUpdateRequest(gameId);
+    const delta = typeof req?.settings_delta === "function" ? req.settings_delta(true) : null;
+    const perApp = typeof delta?.per_app === "function" ? delta.per_app(true) : null;
+    log(`Store request: ${methodNames(req, /^set_/)} | per_app: ${perApp ? methodNames(perApp, /^set_/) : "missing"}`);
+    if (perApp && fillPerApp(perApp, hz) && typeof req.serializeBase64String === "function")
+      return req.serializeBase64String();
+  }
+  const { settings: Settings } = steamClasses();
+  const Update = findModuleExport((e: any) => hasMethods(e, ["set_gameid", "settings_delta"]));
+  if (!Update || !Settings) {
+    log(`No way to build the message (update class ${Update ? "found" : "missing"})`);
+    return null;
+  }
+  const msg = new Update();
+  msg.set_gameid(gameId);
+  const delta = msg.settings_delta(true) ?? (() => {
+    const st = new Settings();
+    msg.set_settings_delta(st);
+    return st;
+  })();
+  const perApp = delta.per_app(true);
+  log(`Class request: ${methodNames(msg, /^set_/)} | per_app: ${methodNames(perApp, /^set_/)}`);
+  if (!fillPerApp(perApp, hz)) return null;
+  if (typeof msg.serializeBase64String === "function") return msg.serializeBase64String();
+  const bin: Uint8Array = msg.serializeBinary();
+  return btoa(String.fromCharCode(...bin));
+}
+
+let perfState: PerfState | null = null;
+const perfListeners = new Set<() => void>();
+let perfReg: { unregister?: () => void } | null = null;
+let steamTimer: number | null = null;
+let lastApplied = ""; // what was last sent to Steam (game, profile, limit, refresh rate)
+let steamNote = ""; // what Steam holds after the plugin's change, for the panel
+let steamProblem = ""; // why the plugin could not set it
+let fallbackRates: number[] = [];
+
+function perfApi(): any {
+  return (window as any).SteamClient?.System?.Perf;
+}
+
+function notifyPerf() {
+  perfListeners.forEach((f) => f());
+}
+
+interface SteamSession {
+  appid: string;
+  client: Record<string, any>; // Steam's quick menu settings before the plugin changed them
+  wrote: Record<string, boolean | number>; // what the plugin set them to
+  perf: { profile: string; fpsLimitEnabled: boolean; hz: number; fpsLimit: number } | null; // performance profile before
+}
+let session: SteamSession | null = null;
+
+// When the limited game ends (or the plugin stops setting Steam): Steam's settings go back to what
+// they were before, so a global profile is left as the user had it. A quick menu setting changed by
+// hand meanwhile stays.
+function restoreSteam() {
+  const s = session;
+  session = null;
+  if (!s) return;
+  const back: string[] = [];
+  const c = clientSettings();
+  for (const [name, old] of Object.entries(s.client)) {
+    if (old === undefined || !c || c[name] !== s.wrote[name]) continue;
+    if (writeClientSetting(name, old)) back.push(`${name} ${old}`);
+  }
+  if (s.perf) {
+    try {
+      const store = perfStore();
+      const req = store?.CreateSettingsUpdateRequest?.(s.perf.profile);
+      const perApp = req?.settings_delta?.(true)?.per_app?.(true);
+      if (perApp) {
+        perApp.set_is_fps_limit_enabled(s.perf.fpsLimitEnabled);
+        if (s.perf.hz > 0) perApp.set_display_refresh_manual_hz(s.perf.hz);
+        if (s.perf.fpsLimit > 0) perApp.set_fps_limit(s.perf.fpsLimit);
+        perfApi()?.UpdateSettings?.(req.serializeBase64String());
+        back.push(`profile ${s.perf.profile}: limit ${s.perf.fpsLimitEnabled ? "on" : "off"} (value ${s.perf.fpsLimit}), ${s.perf.hz} Hz`);
+      }
+    } catch (e) {
+      log(`Putting Steam's profile back failed: ${e}`);
+    }
+  }
+  if (back.length) log(`Steam settings put back (game ${s.appid}): ${back.join(", ")}`);
+}
+
+function clearSteam() {
+  restoreSteam();
+  lastApplied = "";
+  if (steamNote || steamProblem) {
+    steamNote = "";
+    steamProblem = "";
+    notifyPerf();
+  }
+}
+
+// After a change: what Steam holds now (its state arrives through RegisterForStateChanges).
+function checkSteam(hz: number) {
+  window.setTimeout(() => {
+    gamescopeState()
+      .then((g) => log(`gamescope: asked ${g.refresh ?? "not set"} Hz, screen runs at ${g.output ?? "?"} Hz, frame limit ${g.fps_limit ?? "not set"}`))
+      .catch(() => {});
+    const s = perfState;
+    if (!s) {
+      steamNote = hz > 0 ? `Steam: frame limit off, ${hz} Hz (sent)` : "Steam: frame limit off (sent)";
+    } else if (s.fpsLimitEnabled || (hz > 0 && s.hz !== hz)) {
+      steamNote = "";
+      steamProblem = `Steam did not take it (frame limit ${s.fpsLimitEnabled ? "on" : "off"}, ${s.hz || "?"} Hz).`;
+      log(`Steam kept: limit enabled=${s.fpsLimitEnabled} hz=${s.hz} profile=${s.profileGameId} game=${s.currentGameId}`);
+    } else {
+      steamNote = `Steam: frame limit off, ${s.hz || hz} Hz`;
+      steamProblem = "";
+      log(`Steam holds: limit off, ${s.hz} Hz (profile ${s.profileGameId})`);
+    }
+    notifyPerf();
+  }, 1500);
+}
+
+// Called every 2 s and after each change: makes Steam's settings fit the running game's limit.
+export async function syncSteam() {
+  const app = currentApp();
+  const api = perfApi();
+  if (!app || !api?.UpdateSettings) return clearSteam();
+  let t: { limit: number; auto: boolean; external: boolean };
+  try {
+    t = await steamTarget(app.appid);
+  } catch {
+    return;
+  }
+  const tk = `${app.appid}|${t.limit}|${t.auto}|${t.external}`;
+  if (tk !== lastTarget) {
+    lastTarget = tk;
+    log(`Game ${app.appid}: ${t.limit} FPS on screen (0: no frame generation running or no limit), auto ${t.auto}, external ${t.external}`);
+  }
+  if (!perfState) perfState = stateFromStore();
+  if (!t.auto || (t.external && !perfState?.vrr) || t.limit <= 0) return clearSteam();
+  // while the slider moves, wait until the frame rate stays the same for 1.5 s
+  if (t.limit !== pendingLimit) {
+    pendingLimit = t.limit;
+    pendingSince = Date.now();
+  }
+  if (Date.now() - pendingSince < 1500) {
+    window.setTimeout(() => syncSteam().catch(() => {}), 1600);
+    return;
+  }
+  if (!perfState) perfState = stateFromStore();
+  const lo = perfState?.hzMin || 0;
+  const hi = perfState?.hzMax || 0;
+  const rates = lo > 0 && hi >= lo ? Array.from({ length: hi - lo + 1 }, (_, i) => lo + i) : fallbackRates;
+  // with VRR the screen follows the frame rate: no refresh rate to set
+  const hz = perfState?.vrr ? 0 : fittingRefresh(t.limit, rates);
+  // A game started (or another one): Steam's settings of the last one go back first.
+  if (session && session.appid !== app.appid) restoreSteam();
+  session ??= { appid: app.appid, client: {}, wrote: {}, perf: null };
+  // Steam's quick menu settings and gamescope (what really reaches the screen): checked on every
+  // round (every 2 s while a game is limited), set only where they differ
+  {
+    const changed = fitClientSettings(hz);
+    if (changed.length) log(`Steam's quick menu settings: ${changed.join(", ")}`);
+    enforceGamescope(hz).catch(() => {});
+  }
+  // the profile Steam uses now: the game's own one, else the global one (Steam's menu does the same)
+  // Steam's state must be the running game's (right after a start it can still be Steam's own,
+  // game 769); else the change would land in the wrong profile. Steam reports it within seconds.
+  if (!perfState || !isRunningGame(perfState.currentGameId, app.appid)) {
+    const fresh = stateFromStore(); // Steam's own copy, in case its last report was missed
+    if (fresh) perfState = fresh;
+  }
+  if (!perfState || !isRunningGame(perfState.currentGameId, app.appid)) {
+    if (waitLogged !== app.appid) {
+      waitLogged = app.appid;
+      log(`Waiting for Steam's state of game ${app.appid} (it reports game ${perfState?.currentGameId || "none"})`);
+    }
+    return;
+  }
+  const profile = perfState.profileGameId && perfState.profileGameId !== "0" ? perfState.profileGameId : perfState.currentGameId;
+  const key = `${app.appid}|${profile}|${t.limit}|${hz}`;
+  // Sent once per game, profile, limit and refresh rate, and again whenever Steam's frame limit is
+  // turned on or the refresh rate changed in Steam (at most every 5 s, in case Steam refuses).
+  const drift =
+    !!perfState &&
+    (perfState.fpsLimitEnabled || (hz > 0 && perfState.hz > 0 && perfState.hz !== hz) || (hz > 0 && perfState.fpsLimit > 0 && perfState.fpsLimit !== hz));
+  const back = key === lastApplied && drift && Date.now() - lastSent > 5000;
+  if (key === lastApplied && !back) return;
+  const sendHz = hz;
+  if (back) log(`Steam changed (frame limit ${perfState!.fpsLimitEnabled ? "on" : "off"}, ${perfState!.hz} Hz): setting it again`);
+  lastApplied = key;
+  lastSent = Date.now();
+  log(`State: ${perfState ? JSON.stringify(perfState) : "none yet"} -> profile ${profile}, ${t.limit} FPS, ${hz} Hz`);
+  // Like Steam's own Performance menu: through its store's setters. They pick the profile Steam
+  // uses (per game or global) and make Steam apply the change (the screen switches modes), which a
+  // settings message alone did not (Steam reported it, but the screen and the menu stayed). The
+  // store must know the running game first: it is fed Steam's latest report.
+  const store = perfStore();
+  if (typeof store?.SetFPSLimitEnabled === "function" && typeof store?.SetDisplayRefreshRateManualHz === "function") {
+    feedStore(store);
+    const st = storeGame(store);
+    log(`Store knows game ${st.game} profile ${st.profile}`);
+    if (isRunningGame(st.game, app.appid)) {
+      if (session && !session.perf)
+        // the profile the store's setters write to (Steam's active one: the game's or the global one)
+        session.perf = { profile: st.profile || profile, fpsLimitEnabled: perfState.fpsLimitEnabled, hz: perfState.hz, fpsLimit: perfState.fpsLimit };
+      try {
+        // exactly as Steam's menu: one change per message; the refresh rate setter takes
+        // (external display?, Hz), and the plugin only sets the Deck's own screen
+        if (perfState.fpsLimitEnabled) store.SetFPSLimitEnabled(false);
+        if (sendHz > 0 && perfState.hz !== sendHz) store.SetDisplayRefreshRateManualHz(false, sendHz);
+        // Steam hands gamescope its frame limit value as the game's refresh cycle even while its
+        // limit is off (seen on the Deck: 40 stayed, the screen and Steam's quick menu showed 40 Hz).
+        // At the refresh rate it never limits below the frames on screen, and the menu shows the right rate.
+        if (sendHz > 0 && perfState.fpsLimit !== sendHz && typeof store.SetFPSLimit === "function")
+          store.SetFPSLimit(false, sendHz);
+        log(`Store (frame limit value ${perfState.fpsLimit} -> ${sendHz || "unchanged"}): ${perfState.fpsLimitEnabled ? "SetFPSLimitEnabled(false) " : ""}${sendHz > 0 && perfState.hz !== sendHz ? `SetDisplayRefreshRateManualHz(false, ${sendHz})` : "nothing to change"}`);
+        checkSteam(sendHz);
+        return;
+      } catch (e) {
+        log(`Store setters failed: ${e}; sending a settings message instead`);
+      }
+    } else {
+      lastApplied = ""; // try again when the store knows the game
+      return;
+    }
+  }
+  let msg: string | null = null;
+  try {
+    msg = buildUpdate(profile, sendHz);
+  } catch (e) {
+    log(`Building Steam's message failed: ${e}`);
+  }
+  if (!msg) {
+    log("Nothing sent: the message could not be built");
+    steamNote = "";
+    steamProblem = "This Steam version does not let the plugin set it: set it by hand.";
+    notifyPerf();
+    return;
+  }
+  log(`UpdateSettings profile ${profile} (game ${app.appid}): limit off, ${hz} Hz -> ${msg}`);
+  try {
+    await api.UpdateSettings(msg);
+  } catch (e) {
+    log(`UpdateSettings failed: ${e}`);
+    steamProblem = "Steam refused the change: set it by hand.";
+    notifyPerf();
+    return;
+  }
+  checkSteam(sendHz);
+}
+
+let lastStateRaw: ArrayBuffer | null = null;
+let lastStateLine = "";
+
+// Steam's quick menu (… → Performance) on current SteamOS works from Steam client settings, not
+// from the performance settings above: "Disable Frame Limit" is gamescope_disable_framelimit and,
+// with it on, "Refresh Rate" is gamescope_display_refresh_rate (Steam passes both on to gamescope).
+// Source: Steam's settings store (CMsgClientSettings, written through SteamClient.Settings.SetSetting).
+let settingsStoreCache: any = null;
+const settingsClassCache = new Map<string, any>();
+
+function clientSettings(): any {
+  try {
+    settingsStoreCache ??= findModuleExport((e: any) => e?.clientSettings !== undefined && typeof e?.IsDeferred === "function");
+    return settingsStoreCache?.clientSettings ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function writeClientSetting(name: string, value: boolean | number): boolean {
+  try {
+    if (!settingsClassCache.has(name))
+      settingsClassCache.set(
+        name,
+        findModuleExport((e: any) => typeof e?.fromObject === "function" && typeof e?.prototype?.[`set_${name}`] === "function"),
+      );
+    const Cls = settingsClassCache.get(name);
+    if (!Cls) {
+      log(`Steam's settings message has no ${name}`);
+      return false;
+    }
+    const msg = Cls.fromObject({ [name]: value });
+    const b64 =
+      typeof msg.serializeBase64String === "function"
+        ? msg.serializeBase64String()
+        : btoa(String.fromCharCode(...(msg.serializeBinary() as Uint8Array)));
+    (window as any).SteamClient?.Settings?.SetSetting?.(b64);
+    return true;
+  } catch (e) {
+    log(`Setting ${name} failed: ${e}`);
+    return false;
+  }
+}
+
+// Makes Steam's quick menu settings fit: its frame limit off and the refresh rate (0: leave it).
+// Returns what was changed.
+function fitClientSettings(hz: number): string[] {
+  const c = clientSettings();
+  if (!c) return [];
+  const done: string[] = [];
+  const write = (name: string, value: boolean | number): boolean => {
+    if (session && !(name in session.client)) session.client[name] = c[name];
+    if (!writeClientSetting(name, value)) return false;
+    if (session) session.wrote[name] = value;
+    return true;
+  };
+  if (c.gamescope_disable_framelimit !== true && write("gamescope_disable_framelimit", true))
+    done.push("Disable Frame Limit on");
+  if (hz > 0 && c.gamescope_display_refresh_rate !== hz && write("gamescope_display_refresh_rate", hz))
+    done.push(`Refresh Rate ${c.gamescope_display_refresh_rate} -> ${hz}`);
+  return done;
+}
+
+
+// The game and profile Steam's store knows (its menu works from them).
+function storeGame(store: any): { game: string; profile: string } {
+  try {
+    let o = store?.msgState;
+    if (o && typeof o.toObject === "function") o = o.toObject(false);
+    return { game: String(pick(o, "current_game_id") ?? ""), profile: String(pick(o, "active_profile_game_id") ?? "") };
+  } catch {
+    return { game: "", profile: "" };
+  }
+}
+
+// Steam creates its store lazily, and it may have missed Steam's reports: hand it the latest one
+// through its own handler, so its setters work on the running game's profile.
+function feedStore(store: any) {
+  if (!lastStateRaw || typeof store?.OnStateChanged !== "function" || !perfState) return;
+  if (storeGame(store).game === perfState.currentGameId) return;
+  try {
+    store.OnStateChanged(lastStateRaw);
+    log(`Store updated with Steam's report (game ${perfState.currentGameId})`);
+  } catch (e) {
+    log(`Updating the store failed: ${e}`);
+  }
+}
+
+export function startSteamSync(rates: number[]) {
+  fallbackRates = rates;
+  perfStore(); // let Steam create its store now, so it follows Steam's reports from the start
+  const api = perfApi();
+  try {
+    perfReg =
+      api?.RegisterForStateChanges?.((data: ArrayBuffer) => {
+        try {
+          // Steam's quick menu shows the refresh rate from its store, and Steam may hand its reports
+          // to only one listener: the plugin's registration can take them away from the store
+          // (seen on the Deck: the menu stayed at 40 Hz while Steam reported 45, 60, 57 Hz).
+          // So every report is passed on to the store.
+          try {
+            perfStore()?.OnStateChanged?.(data);
+          } catch {
+            /* the store reads the next one */
+          }
+          const s = readState(data);
+          if (s) {
+            lastStateRaw = data;
+            const line = `game ${s.currentGameId} profile ${s.profileGameId} limit ${s.fpsLimitEnabled ? "on" : "off"} (value ${s.fpsLimit}) ${s.hz} Hz`;
+            if (line !== lastStateLine) {
+              lastStateLine = line;
+              log(`Steam reports: ${line}`);
+            }
+            perfState = s;
+            notifyPerf();
+            syncSteam().catch(() => {});
+          }
+        } catch (e) {
+          log(`Reading Steam's state failed: ${e}`);
+        }
+      }) ?? null;
+  } catch {
+    perfReg = null;
+  }
+  steamTimer = window.setInterval(() => syncSteam().catch(() => {}), 2000);
+}
+
+export function stopSteamSync() {
+  restoreSteam();
+  perfReg?.unregister?.();
+  perfReg = null;
+  // give Steam's store its own registration back
+  try {
+    const store = perfStore();
+    if (store?.OnStateChanged) perfApi()?.RegisterForStateChanges?.(store.OnStateChanged);
+  } catch {
+    /* Steam's menu re-reads its state on the next change */
+  }
+  if (steamTimer) window.clearInterval(steamTimer);
+  steamTimer = null;
+}
+
+// The refresh rates of the built-in screen as Steam reports them (any SteamOS device, e.g. a
+// 120 Hz handheld), else `fallback` (the Steam Deck's, until Steam has reported).
+export function screenRates(fallback: number[]): number[] {
+  const s = perfState ?? stateFromStore();
+  const lo = s?.hzMin || 0;
+  const hi = s?.hzMax || 0;
+  return lo > 0 && hi >= lo ? Array.from({ length: hi - lo + 1 }, (_, i) => lo + i) : fallback;
+}
+
+export function useSteamNote(): { note: string; problem: string; vrr: boolean } {
+  const [, set] = useState(0);
+  useEffect(() => {
+    const f = () => set((n) => n + 1);
+    perfListeners.add(f);
+    return () => {
+      perfListeners.delete(f);
+    };
+  }, []);
+  return { note: steamNote, problem: steamProblem, vrr: !!(perfState ?? stateFromStore())?.vrr };
+}
+
+const TONE = { green: "#5ba32b", yellow: "#d6a01d", red: "#d9453a", grey: "#8b929a" };
+
+function Note({ children, color }: { children: React.ReactNode; color?: string }) {
+  return <div style={{ fontSize: "12px", lineHeight: "16px", color: color ?? "#b8bcbf", padding: "2px 0" }}>{children}</div>;
+}
+
+// A box the user must not miss.
+function Warning({ tone, title, children }: { tone: "red" | "yellow"; title: string; children?: React.ReactNode }) {
+  return (
+    <div
+      style={{
+        border: `2px solid ${TONE[tone]}`,
+        background: tone === "red" ? "rgba(217, 69, 58, 0.18)" : "rgba(214, 160, 29, 0.18)",
+        borderRadius: "6px",
+        padding: "8px 10px",
+        margin: "4px 0",
+      }}
+    >
+      <div style={{ fontSize: "14px", fontWeight: 700, color: "#ffffff", marginBottom: "4px" }}>⚠ {title}</div>
+      <div style={{ fontSize: "12px", lineHeight: "16px", color: "#e6e8ea" }}>{children}</div>
+    </div>
+  );
+}
+
+// Steam's own frame limit must be off; Steam sets only the refresh rate (the box names the ones that fit).
+function SteamLimitHint({ output, rates }: { output: number; rates: number[] }) {
+  const fitting = output > 0 ? rates.filter((r) => fits(output, r)).sort((a, b) => b - a).slice(0, 2) : [];
+  return (
+    <Warning tone="yellow" title="Turn off Steam's frame limit">
+      Open … → Performance and turn on <b>Disable Frame Limit</b>: Steam's limit counts generated frames too and works
+      against this plugin's limit. Turn off the game's own frame limit as well.{" "}
+      {output > 0 &&
+        (fitting.length > 0
+          ? `In Steam's Performance menu set only the Refresh Rate: ${fitting.join(" or ")} Hz for ${output} FPS on screen.`
+          : `${output} FPS on screen fit none of the screen's refresh rates, so frames can't look even: choose another limit.`)}
+    </Warning>
+  );
+}
+
+// Steam's frame limit and refresh rate: set by the plugin (auto), or a hint to set them by hand.
+// `output`: frames per second on screen (0: the plugin does not limit).
+export function SteamPart({ output, rates, auto, external, note, problem, vrr }: { output: number; rates: number[]; auto: boolean; external: boolean; note: string; problem: string; vrr?: boolean }) {
+  const hz = fittingRefresh(output, rates);
+  if (vrr)
+    return (
+      <Note color={TONE.green}>
+        VRR is on: the screen follows the frame rate, so any frame rate looks even.{" "}
+        {auto ? "The plugin keeps Steam's frame limit off." : "Turn off Steam's frame limit (… → Performance)."}
+      </Note>
+    );
+  if (!auto || external || output <= 0) return <SteamLimitHint output={output} rates={rates} />;
+  if (problem)
+    return (
+      <>
+        <Note color={TONE.yellow}>{problem}</Note>
+        <SteamLimitHint output={output} rates={rates} />
+      </>
+    );
+  if (hz === 0)
+    return (
+      <Warning tone="yellow" title={`${output} FPS on screen fit none of the refresh rates`}>
+        Without VRR, frames only look even when the refresh rate is a multiple of the frame rate. Choose another
+        limit. Steam's frame limit is turned off.
+      </Warning>
+    );
+  return (
+    <Note color={TONE.green}>
+      {note
+        ? `${note}, kept by the plugin while frames are generated.`
+        : `While frames are generated, the plugin turns Steam's frame limit off and sets ${hz} Hz for ${output} FPS on screen.`}
+    </Note>
+  );
+}
+
+// Like Steam's own slider: only values whose frames on screen fit a refresh rate of the Deck's
+// screen (the Deck has no VRR). Not with an external display or with VRR on in Steam.
+// `screen(v)`: frames on screen for slider value v.
+export function snapToFit(v: number, prev: number, min: number, max: number, rates: number[], screen: (v: number) => number, free: boolean): number {
+  if (free || v <= 0) return v;
+  const allowed = Array.from({ length: max - min + 1 }, (_, i) => min + i).filter((f) => fittingRefresh(screen(f), rates) > 0);
+  if (allowed.length === 0 || allowed.includes(v)) return v;
+  const up = allowed.find((f) => f > v);
+  const down = [...allowed].reverse().find((f) => f < v);
+  if (up === undefined) return down ?? v;
+  if (down === undefined) return up;
+  return v > prev ? up : down; // jump over the gap in the direction the slider moves
+}

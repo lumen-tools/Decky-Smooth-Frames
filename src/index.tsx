@@ -11,6 +11,17 @@ import {
 import { callable, definePlugin, toaster } from "@decky/api";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MdSlowMotionVideo } from "react-icons/md";
+import {
+  SteamPart,
+  getSteamAuto,
+  screenRates,
+  setSteamAuto,
+  snapToFit,
+  startSteamSync,
+  stopSteamSync,
+  syncSteam,
+  useSteamNote,
+} from "./steam";
 
 // ---------------------------------------------------------------------------------------------
 // backend
@@ -81,11 +92,7 @@ type LiveState =
 interface Live {
   state: LiveState;
   age?: number;
-  // Steam's frame limit in force (0 = off) and the screen's refresh rate
-  steam_limit?: number;
-  refresh_hz?: number; // the refresh rate gamescope reports (0: unknown)
-  steam_cycle_limit?: number; // Steam's frame limit as gamescope applies it (0: off or unknown)
-  panel_hz?: number;
+  external?: boolean; // an external display is connected (its refresh rates are left alone)
   layer?: boolean;
   problem?: string | null;
   reason?: string | null;
@@ -237,21 +244,12 @@ async function applyLaunchOptions(appid: string, wrapper: string, enable: boolea
 // ---------------------------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------------------------
-// Steam's frame limit, the refresh rate and anti-cheat (same code in Decky Smooth Frames and LS Deck).
-// Steam's own frame limit counts every frame on screen, generated ones too, so with frame generation
-// it works against the plugin's limit of the real frames: it must be off. The refresh rate is set by
-// hand in Steam's Performance menu; the plugin names the rates that fit. Games with anti-cheat are
-// left untouched until the user allows them (shared by both plugins).
+// The Deck's refresh rates and anti-cheat (same code in Decky Smooth Frames and LS Deck). Steam's
+// frame limit and refresh rate are set in steam.tsx. Games with anti-cheat are left untouched until
+// the user allows them (shared by both plugins).
 // ---------------------------------------------------------------------------------------------
 
-function fits(fps: number, hz: number): boolean {
-  if (fps <= 0 || hz <= 0 || fps > hz * 1.005) return false;
-  const n = hz / fps;
-  const r = Math.round(n);
-  return r >= 1 && r <= 12 && Math.abs(n - r) / r < 0.005;
-}
-
-// The refresh rates of the Deck's built-in screen.
+// The refresh rates of the Deck's built-in screen (until Steam reports the screen's own).
 function deckRates(model: "lcd" | "oled" | null | undefined): number[] {
   const [lo, hi] = model === "oled" ? [45, 90] : [40, 60];
   return Array.from({ length: hi - lo + 1 }, (_, i) => lo + i);
@@ -273,24 +271,6 @@ function Warning({ tone, title, children }: { tone: "red" | "yellow"; title: str
       <div style={{ fontSize: "14px", fontWeight: 700, color: "#ffffff", marginBottom: "4px" }}>⚠ {title}</div>
       <div style={{ fontSize: "12px", lineHeight: "16px", color: "#e6e8ea" }}>{children}</div>
     </div>
-  );
-}
-
-// Always shown while the plugin limits a game. `output`: frames per second on screen (real ×
-// multiplier), 0 when the plugin does not limit.
-function SteamLimitHint({ output, model }: { output: number; model: "lcd" | "oled" | null | undefined }) {
-  const fitting = output > 0 ? deckRates(model).filter((r) => fits(output, r)).sort((a, b) => b - a).slice(0, 2) : [];
-  return (
-    <PanelSectionRow>
-      <Warning tone="yellow" title="Turn off Steam's frame limit">
-        Open … → Performance and turn on <b>Disable Frame Limit</b>: Steam's limit counts generated frames too and works
-        against this plugin's limit. Turn off the game's own frame limit as well.{" "}
-        {output > 0 &&
-          (fitting.length > 0
-            ? `In Steam's Performance menu set only the Refresh Rate: ${fitting.join(" or ")} Hz for ${output} FPS on screen.`
-            : `${output} FPS on screen fit none of the Deck's refresh rates, so frames can't look even: choose another limit.`)}
-      </Warning>
-    </PanelSectionRow>
   );
 }
 
@@ -567,7 +547,9 @@ function LimitControl({
   method,
   onMethod,
   mangohud,
+  snap,
 }: {
+  snap?: (v: number, prev: number) => number;
   value: number;
   fallback: number;
   onChange: (v: number, slider: boolean) => void;
@@ -607,8 +589,9 @@ function LimitControl({
             valueSuffix=" FPS"
             disabled={disabled}
             onChange={(n) => {
-              setV(n);
-              onChange(n, true);
+              const next = snap ? snap(n, v) : n;
+              setV(next);
+              onChange(next, true);
             }}
           />
         </PanelSectionRow>
@@ -646,7 +629,11 @@ function GameSettings({
   onCompare,
   disabled,
   mangohud,
+  rates,
+  free,
 }: {
+  rates: number[];
+  free: boolean; // external display or VRR: every frame rate allowed
   disabled?: boolean;
   mangohud: boolean;
   profile: Profile;
@@ -683,6 +670,8 @@ function GameSettings({
           fallback={fallback}
           disabled={disabled}
           onChange={(v, slider) => set("limit", v, slider)}
+          // like Steam's slider: only base frame rates whose frames on screen (x 2) fit a refresh rate
+          snap={(n, prev) => snapToFit(n, prev, 10, 120, rates, (f) => f * 2, free)}
           method={p.limit_method ?? "early"}
           onMethod={(m) => set("limit_method", m)}
           mangohud={mangohud}
@@ -905,6 +894,11 @@ function Content() {
   const [games, setGames] = useState<GameEntry[]>([]);
   const enabledCount = games.filter((g) => g.enabled).length;
   const [cleaning, setCleaning] = useState(false);
+  const steamNote = useSteamNote();
+  const [auto, setAuto] = useState(true);
+  useEffect(() => {
+    getSteamAuto().then(setAuto).catch(() => {});
+  }, []);
   // the two sections save independently: each sends only its own keys on top of the latest profile
   const gameRef = useRef<GameState | null>(null);
   gameRef.current = game;
@@ -1045,6 +1039,9 @@ function Content() {
   const prof = game?.profile;
   // frames per second on screen: real × 2 with frame generation, real only in Compare
   const output = enabled && prof && prof.fg && prof.limit > 0 ? (game?.compare ? prof.limit : prof.limit * 2) : 0;
+  const rates = screenRates(deckRates(status?.deck_model));
+  // the game runs with Smooth Frames now: what the plugin set in Steam is shown
+  const screenLive = !!live && !["no_session", "off", "error"].includes(live.state);
 
   return (
     <>
@@ -1096,7 +1093,32 @@ function Content() {
             </div>
           </PanelSectionRow>
         )}
-        {app && enabled && !acBlocked && prof?.fg && <SteamLimitHint output={output} model={status?.deck_model} />}
+        {app && enabled && !acBlocked && prof?.fg && (
+          <PanelSectionRow>
+            <SteamPart
+              output={output}
+              rates={rates}
+              auto={auto}
+              external={!!live?.external}
+              note={screenLive ? steamNote.note : ""}
+              problem={screenLive ? steamNote.problem : ""}
+              vrr={steamNote.vrr}
+            />
+          </PanelSectionRow>
+        )}
+        {app && enabled && !acBlocked && prof?.fg && (
+          <PanelSectionRow>
+            <ToggleField
+              label="Set Steam's refresh rate"
+              description="While frames are generated: turns Steam's frame limit off and sets the refresh rate that fits the frames on screen (built-in screen)."
+              checked={auto}
+              onChange={async (on: boolean) => {
+                setAuto(await setSteamAuto(on));
+                syncSteam().catch(() => {});
+              }}
+            />
+          </PanelSectionRow>
+        )}
         {app && enabled && !acBlocked && prof?.fg && !!live?.shader && (
           <PanelSectionRow>
             <div style={{ fontSize: "12px", color: TONE_COLOR.yellow }}>
@@ -1109,6 +1131,8 @@ function Content() {
           <GameSettings
             disabled={acBlocked}
             mangohud={!!status?.mangohud}
+            rates={rates}
+            free={!!live?.external || steamNote.vrr}
             deck={status?.deck_model ?? null}
             profile={game.profile}
             onChange={saveKeys(FG_KEYS)}
@@ -1190,10 +1214,16 @@ async function migrateLaunchOptions() {
 
 export default definePlugin(() => {
   migrateLaunchOptions();
+  getStatus()
+    .then((s) => startSteamSync(deckRates(s.deck_model)))
+    .catch(() => startSteamSync(deckRates(null)));
   return {
   name: "Decky Smooth Frames",
   titleView: <div className={staticClasses.Title}>Smooth Frames</div>,
   content: <Content />,
   icon: <MdSlowMotionVideo />,
+  onDismount() {
+    stopSteamSync();
+  },
   };
 });

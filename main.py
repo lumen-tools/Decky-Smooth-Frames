@@ -28,6 +28,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import time
 
@@ -702,8 +703,6 @@ if [ "$scaling" = 1 ]; then
   # game -> FSR 1 -> frame generation -> screen.
   export MAKO_CONFIG="$MAKO_CONF"
   export MAKO_PROFILE_FALLBACK="$appid"
-  # Steam's frame limit for the live status (frame generation works best without it)
-  export MAKO_REPORT_REFRESH_CYCLE=1
   if [ "$on" = 1 ]; then
     export VK_LAYER_PATH="$EXPLICIT_DIR${VK_LAYER_PATH:+:$VK_LAYER_PATH}"
     export VK_INSTANCE_LAYERS="__LAYER_NAME__${VK_INSTANCE_LAYERS:+:$VK_INSTANCE_LAYERS}"
@@ -723,7 +722,7 @@ class Store:
     """Settings live with each enabled game; a new game starts from the device defaults."""
 
     def __init__(self):
-        self.data = {"games": {}}
+        self.data = {"games": {}, "steam_auto": True}
         self.migrated_from_old_name = False
         # Compare (A/B): real frames only at the same limit, for the running session only
         self.compare = {}  # appid -> session start
@@ -774,6 +773,8 @@ class Store:
                 "changed": float(changed) if isinstance(changed, (int, float)) else 0.0,
             }
         self.data["games"] = games
+        # the plugin sets Steam's frame limit and refresh rate while frames are generated
+        self.data["steam_auto"] = raw.get("steam_auto", True) is not False
         # launch options still pointing at the old wrapper are rewritten by the frontend
         self.data["launch_options_migrated"] = bool(raw.get("launch_options_migrated", False)) and not self.migrated_from_old_name
 
@@ -1011,31 +1012,6 @@ REPEAT_MARK = "repeating frames"
 # generated one right before the real one, so it never gets its half of the interval.
 UNPACED_MARK = "without pacing"
 PROBLEM_RE = re.compile(r"\[AFMF (error|warn)\] (.*)")
-# Steam's frame limit as Gamescope reports it: a longer refresh cycle (to Gamescope's WSI layer
-# without scaling, to MAKO with scaling) or, on panels that support it, a lower display refresh
-CYCLE_RE = re.compile(r"(?:Swapchain received new refresh cycle|MAKO Renderer: Gamescope refresh cycle): ([\d.]+)ms")
-REFRESH_RE = re.compile(r"MAKO Renderer: Gamescope .*?refresh_hz=(\d+)")
-PANEL_HZ = {"lcd": 60, "oled": 90}.get(DECK_MODEL or "", 60)
-
-
-def cycle_limit(cycle_ms, refresh_hz) -> int:
-    """Steam's frame limit alone: gamescope hands the game a refresh cycle longer than the display's
-    (a lower refresh rate set in Steam is not a frame limit). 0 when off or unknown."""
-    hz = refresh_hz or PANEL_HZ
-    if cycle_ms and cycle_ms > 1.05 * 1000.0 / hz:
-        return round(1000.0 / cycle_ms)
-    return 0
-
-
-def steam_limit_fps(cycle_ms, refresh_hz, peak_hz) -> int:
-    """The frame rate Steam's frame limit holds the screen to, or 0 when it is off."""
-    panel = max(PANEL_HZ, peak_hz or 0)
-    limit = 0
-    if cycle_ms and cycle_ms > 1.05 * 1000.0 / panel:
-        limit = round(1000.0 / cycle_ms)
-    if refresh_hz and refresh_hz < panel * 0.95:
-        limit = min(limit, refresh_hz) if limit else refresh_hz
-    return limit
 TAIL_BYTES = 256 * 1024
 # Presents per statistics line of the layer: every 2 s at 30 real fps, 1 s at 60.
 STATS_INTERVAL = 60
@@ -1191,20 +1167,12 @@ class LiveTracker:
         if not c or c["start"] != sess["start"]:
             c = {"start": sess["start"], "layer": False, "swapchain": None, "passthrough": None,
                  "last_stats": None, "prev_stats": None, "stats_seen": 0.0, "problem": None,
-                 "pending_repeat": False, "unpaced": False, "cycle_ms": None, "refresh": None, "peak": 0}
+                 "pending_repeat": False, "unpaced": False}
             self.cache[appid] = c
 
         text = _tail(os.path.join(STATUS_DIR, appid + ".log"))
         stats = []
         for line in text.splitlines():
-            m = CYCLE_RE.search(line)
-            if m:
-                c["cycle_ms"] = float(m.group(1))
-                continue
-            m = REFRESH_RE.search(line)
-            if m:
-                c["refresh"] = int(m.group(1))
-                c["peak"] = max(c["peak"], c["refresh"])
             if LAYER_MARK in line:
                 c["layer"] = True
             if READY_MARK in line:
@@ -1249,10 +1217,7 @@ class LiveTracker:
                 c["last_stats"] = last
                 c["stats_seen"] = now
 
-        out = {**base, "layer": c["layer"], "problem": c["problem"],
-               "steam_limit": steam_limit_fps(c["cycle_ms"], c["refresh"], c["peak"]), "panel_hz": PANEL_HZ,
-               "refresh_hz": c["refresh"] or 0,
-               "steam_cycle_limit": cycle_limit(c["cycle_ms"], c["refresh"])}
+        out = {**base, "layer": c["layer"], "problem": c["problem"]}
         if c["swapchain"]:
             out["resolution"] = f"{c['swapchain']['w']}x{c['swapchain']['h']}"
         last = c["last_stats"]
@@ -1301,6 +1266,112 @@ class LiveTracker:
 # ---------------------------------------------------------------------------------------------
 # plugin API (called from the frontend)
 # ---------------------------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------------------------
+# Steam's frame limit and refresh rate while frames are generated: taken over 1:1 from Decky
+# Mango Limiter 1.0.3 (same author, confirmed on the Deck). The frontend (src/steam.tsx) sets
+# Steam's settings; the backend reads gamescope and sets the screen's refresh rate directly.
+# ---------------------------------------------------------------------------------------------
+
+def external_display():
+    """True while an external display is connected (the Deck then shows games there)."""
+    try:
+        for name in os.listdir("/sys/class/drm"):
+            if "-" not in name or "eDP" in name or "Writeback" in name:
+                continue
+            with open(os.path.join("/sys/class/drm", name, "status"), encoding="utf-8") as fh:
+                if fh.read().strip() == "connected":
+                    return True
+    except OSError:
+        pass
+    return False
+
+
+_x_env_cache = {"at": 0.0, "env": None}
+
+
+def _x_env():
+    """Cached for a minute (it scans /proc)."""
+    if _x_env_cache["env"] is None or time.time() - _x_env_cache["at"] > 60:
+        _x_env_cache["env"] = _x_env_scan()
+        _x_env_cache["at"] = time.time()
+    return _x_env_cache["env"]
+
+
+def _x_env_scan():
+    """DISPLAY and XAUTHORITY of the running Steam client: gamescope's X server lets only clients
+    with its key reach the root window, and Decky's backend does not have them in its environment."""
+    env = dict(os.environ, DISPLAY=":0", LD_LIBRARY_PATH="")
+    try:
+        pids = [p for p in os.listdir("/proc") if p.isdigit()]
+    except OSError:
+        return env
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/comm", encoding="utf-8") as fh:
+                if fh.read().strip() != "steam":
+                    continue
+            with open(f"/proc/{pid}/environ", "rb") as fh:
+                pairs = [kv.split(b"=", 1) for kv in fh.read().split(b"\0") if b"=" in kv]
+        except OSError:
+            continue
+        found = {k.decode(errors="replace"): v.decode(errors="replace") for k, v in pairs}
+        if found.get("DISPLAY"):
+            # also gamescope's Wayland socket, for gamescopectl
+            for key in ("DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "GAMESCOPE_WAYLAND_DISPLAY"):
+                if found.get(key):
+                    env[key] = found[key]
+            break
+    return env
+
+
+def _xprop_root(atom):
+    """A number from a property of gamescope's root window (None if not set or not readable)."""
+    try:
+        r = subprocess.run(["xprop", "-root", atom], capture_output=True, text=True, env=_x_env(), timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    m = re.search(r"=\s*(\d+)", r.stdout)
+    return int(m.group(1)) if r.returncode == 0 and m else None
+
+
+_gs_last = {"hz": 0, "at": 0.0}
+
+
+def enforce_gamescope(hz):
+    """Makes the screen run at hz. Seen on the Deck: Steam took the refresh rate (its menu, its
+    state), but gamescope kept the screen at the rate of Steam's last frame limit. gamescope does
+    not take the screen's refresh rate from Steam's settings but from the "app refresh cycle" Steam
+    hands it (gamescope's set_app_target_refresh_cycle: the highest refresh rate that is a multiple
+    of it), and Steam did not hand it a new one. gamescope's own command for exactly that,
+    debug_set_fps_limit, sets it directly (through gamescopectl, which comes with gamescope). Its
+    frame cap then equals the refresh rate, at or above the frames on screen, so it never limits.
+    Only when the screen runs at another rate; at most every 5 s for the same rate."""
+    if not hz:
+        return []
+    output = _xprop_root("GAMESCOPE_DISPLAY_REFRESH_RATE_FEEDBACK")
+    if output == hz:
+        _gs_last["hz"] = hz
+        return []
+    if _gs_last["hz"] == hz and time.time() - _gs_last["at"] < 5:
+        return []
+    _gs_last.update(hz=hz, at=time.time())
+    try:
+        r = subprocess.run(["gamescopectl", "debug_set_fps_limit", str(int(hz))], capture_output=True, text=True,
+                           env=_x_env(), timeout=5)
+        out = (r.stdout + r.stderr).strip().replace("\n", " ")[:300]
+        return [f"screen {output} Hz -> gamescopectl debug_set_fps_limit {hz} (exit {r.returncode}{': ' + out if out else ''})"]
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return [f"gamescopectl failed: {e}"]
+
+
+def gamescope_state():
+    """What gamescope really does: the refresh rate Steam asked it for and its frame limit."""
+    return {"refresh": _xprop_root("GAMESCOPE_DYNAMIC_REFRESH"), "fps_limit": _xprop_root("GAMESCOPE_FPS_LIMIT"),
+            # the refresh rate the screen really runs at now (gamescope publishes it after a switch)
+            "output": _xprop_root("GAMESCOPE_DISPLAY_REFRESH_RATE_FEEDBACK")}
+
 
 class Plugin:
     store: Store
@@ -1485,6 +1556,50 @@ class Plugin:
                 games.append({"appid": appid, "name": "", "enabled": True})
         return games
 
+    # --- Steam's frame limit and refresh rate, set by the frontend to fit the frames on screen
+    async def log(self, message: str) -> None:
+        """A line from the frontend in the plugin's log."""
+        decky.logger.info("frontend: %s", str(message)[:2000])
+
+    async def get_steam_auto(self) -> bool:
+        return self.store.data.get("steam_auto", True)
+
+    async def set_steam_auto(self, on: bool) -> bool:
+        self.store.data["steam_auto"] = bool(on)
+        await self._run(self.store.save)
+        return self.store.data["steam_auto"]
+
+    async def steam_target(self, appid: str) -> dict:
+        """What Steam's Performance settings should do for the running game: the frames per second
+        on screen there (0: no frame generation running, or no limit), whether the frontend may set
+        them, and whether an external display is in use (its refresh rates are left alone)."""
+        appid = valid_appid(appid)
+        return {"limit": await self._run(self._screen_fps, appid), "auto": self.store.data.get("steam_auto", True),
+                "external": await self._run(external_display)}
+
+    async def gamescope_state(self) -> dict:
+        return await self._run(gamescope_state)
+
+    async def enforce_gamescope(self, hz: int) -> list:
+        done = await self._run(enforce_gamescope, int(hz or 0))
+        if done:
+            decky.logger.info("gamescope set: %s", ", ".join(done))
+        return done
+
+    def _screen_fps(self, appid: str) -> int:
+        """Frames per second on screen while Smooth Frames generates frames in the running game:
+        the limit x 2, the limit alone in Compare (as in the shared status). 0 without a limit."""
+        g = self.store.data["games"].get(appid)
+        if not g or not g["enabled"] or appid in self.store.blocked:
+            return 0
+        p = g["profile"]
+        if not p["fg"] or p["limit"] <= 0:
+            return 0
+        sess = _read_session(appid)
+        if not sess or not sess["on"] or not _pid_is_session(sess["pid"], appid):
+            return 0
+        return p["limit"] if self.store.compare_active(appid) else p["limit"] * 2
+
     async def get_live_status(self, appid) -> dict:
         appid = valid_appid(appid)
         try:
@@ -1494,6 +1609,7 @@ class Plugin:
             if st.get("state") not in ("no_session", "error") and g and g["changed"] > st.get("start", 0) + 1:  # start has 1 s resolution
                 st["restart_needed"] = True
             st["anti_cheat"] = await self._run(has_anti_cheat, appid)
+            st["external"] = await self._run(external_display)
             st["anti_cheat_allowed"] = await self._run(anti_cheat_allowed, appid)
             # DeckGlass' shader in this game (it also runs on every generated frame)
             st["shader"] = next((g.get("shader") for g in await self._run(shared_game, "smooth-frames", appid)
