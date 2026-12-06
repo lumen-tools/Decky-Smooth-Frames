@@ -254,6 +254,35 @@ interface SteamSession {
 }
 let session: SteamSession | null = null;
 
+// Steam's settings before the plugin changed them are also kept in Steam's browser storage, so
+// they go back even when the game session ended without the plugin (the Deck crashed or ran out of
+// battery, Steam or the plugin restarted): on the next start the plugin finds them and puts them
+// back once no game it limits is running (or keeps them if that game still runs).
+const SESSION_KEY = "smooth-frames-steam-session";
+
+function saveSession() {
+  try {
+    if (session) window.localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    else window.localStorage.removeItem(SESSION_KEY);
+  } catch {
+    /* without storage only the crash case is not covered */
+  }
+}
+
+function loadSession() {
+  if (session) return;
+  try {
+    const raw = window.localStorage.getItem(SESSION_KEY);
+    const s = raw ? JSON.parse(raw) : null;
+    if (s && typeof s.appid === "string" && s.client && s.wrote) {
+      session = { appid: s.appid, client: s.client, wrote: s.wrote, perf: s.perf ?? null };
+      log(`Steam settings of an earlier session found (game ${s.appid}): they go back if that game is not limited`);
+    }
+  } catch {
+    /* nothing to put back */
+  }
+}
+
 // When the limited game ends (or the plugin stops setting Steam): Steam's settings go back to what
 // they were before, so a global profile is left as the user had it. A quick menu setting changed by
 // hand meanwhile stays.
@@ -261,6 +290,7 @@ function restoreSteam() {
   const s = session;
   session = null;
   if (!s) return;
+  saveSession();
   const back: string[] = [];
   const c = clientSettings();
   for (const [name, old] of Object.entries(s.client)) {
@@ -399,9 +429,11 @@ export async function syncSteam() {
     const st = storeGame(store);
     log(`Store knows game ${st.game} profile ${st.profile}`);
     if (isRunningGame(st.game, app.appid)) {
-      if (session && !session.perf)
-        // the profile the store's setters write to (Steam's active one: the game's or the global one)
+      // the profile the store's setters write to (Steam's active one: the game's or the global one)
+      if (session && !session.perf) {
         session.perf = { profile: st.profile || profile, fpsLimitEnabled: perfState.fpsLimitEnabled, hz: perfState.hz, fpsLimit: perfState.fpsLimit };
+        saveSession();
+      }
       try {
         // exactly as Steam's menu: one change per message; the refresh rate setter takes
         // (external display?, Hz), and the plugin only sets the Deck's own screen
@@ -501,7 +533,10 @@ function fitClientSettings(hz: number): string[] {
   const write = (name: string, value: boolean | number): boolean => {
     if (session && !(name in session.client)) session.client[name] = c[name];
     if (!writeClientSetting(name, value)) return false;
-    if (session) session.wrote[name] = value;
+    if (session) {
+      session.wrote[name] = value;
+      saveSession();
+    }
     return true;
   };
   if (c.gamescope_disable_framelimit !== true && write("gamescope_disable_framelimit", true))
@@ -537,6 +572,7 @@ function feedStore(store: any) {
 }
 
 export function startSteamSync(rates: number[]) {
+  loadSession();
   fallbackRates = rates;
   perfStore(); // let Steam create its store now, so it follows Steam's reports from the start
   const api = perfApi();

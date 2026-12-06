@@ -77,4 +77,4 @@ jobs:
         run: |
           VERSION="${{ steps.version.outputs.version }}"
           gh release create "v$VERSION" release/*.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Decky Smooth Frames $VERSION" --notes-file "release-notes/$VERSION.md" --draft
+            --title "Version $VERSION" --notes-file "release-notes/$VERSION.md" --draft
