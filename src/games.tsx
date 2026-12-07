@@ -28,6 +28,8 @@ export interface GamesPageProps {
   note: string;
   // back to the plugin's settings
   onBack: () => void;
+  // "Turn on all" and "Turn off all" (every installed game, not only the ones the search shows)
+  allButtons?: boolean;
 }
 
 const PAGE = 40; // games shown at once (more with "Show more")
@@ -73,6 +75,7 @@ export function GamesPage(props: GamesPageProps) {
   const [problem, setProblem] = useState<Record<string, string>>({});
   const [search, setSearch] = useState("");
   const [shown, setShown] = useState(PAGE);
+  const [progress, setProgress] = useState("");
 
   useEffect(() => {
     listGames(props.installed).then(setGames);
@@ -106,6 +109,40 @@ export function GamesPage(props: GamesPageProps) {
     }
   };
 
+  const setAll = async (value: boolean) => {
+    if (!games) return;
+    const targets = games.filter((g) => (value ? !on.has(g.appid) : on.has(g.appid)));
+    setBusy("all");
+    const probs = { ...problem };
+    let skipped = 0;
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        const g = targets[i];
+        setProgress(`${value ? "Turning on" : "Turning off"} ${i + 1} of ${targets.length}…`);
+        try {
+          const why = await props.setGame(g, value);
+          if (why) {
+            probs[g.appid] = why;
+            skipped++;
+          } else delete probs[g.appid];
+        } catch {
+          skipped++;
+        }
+      }
+      setProblem(probs);
+      setOn(new Set(await props.enabledGames()));
+      toaster.toast({
+        title: props.plugin,
+        body:
+          `${value ? "Turned on" : "Turned off"}: ${targets.length - skipped} game${targets.length - skipped === 1 ? "" : "s"}` +
+          (skipped ? `, ${skipped} skipped (the reason is shown under each game).` : "."),
+      });
+    } finally {
+      setProgress("");
+      setBusy(null);
+    }
+  };
+
   return (
     <>
       <PanelSection>
@@ -119,6 +156,25 @@ export function GamesPage(props: GamesPageProps) {
         <PanelSectionRow>
           <div style={{ fontSize: "12px", color: "#8b929a" }}>{props.note}</div>
         </PanelSectionRow>
+        {props.allButtons && games !== null && games.length > 0 && (
+          <>
+            <PanelSectionRow>
+              <ButtonItem layout="below" disabled={busy !== null} onClick={() => setAll(true)}>
+                Turn on all
+              </ButtonItem>
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <ButtonItem layout="below" disabled={busy !== null || on.size === 0} onClick={() => setAll(false)}>
+                Turn off all
+              </ButtonItem>
+            </PanelSectionRow>
+            {progress && (
+              <PanelSectionRow>
+                <div style={{ fontSize: "12px" }}>{progress}</div>
+              </PanelSectionRow>
+            )}
+          </>
+        )}
         <PanelSectionRow>
           <TextField
             label="Search"
