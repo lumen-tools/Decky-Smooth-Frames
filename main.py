@@ -1555,6 +1555,13 @@ class Plugin:
         return {"anti_cheat": await self._run(has_anti_cheat, appid),
                 "anti_cheat_allowed": await self._run(anti_cheat_allowed, appid)}
 
+    async def mango_limits(self, appid) -> bool:
+        """Whether Decky Mango Limiter limits this game now (its shared status). Its launch option
+        alone does not say so: it stays when the limit is turned off in the running game."""
+        appid = valid_appid(appid)
+        return any(e.get("plugin") == "mango-limiter" and (e.get("limit") or 0) > 0
+                   for e in await self._run(shared_game, "smooth-frames", appid))
+
     async def get_game(self, appid) -> dict:
         return self._game_view(valid_appid(appid))
 

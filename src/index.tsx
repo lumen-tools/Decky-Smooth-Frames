@@ -211,7 +211,6 @@ function stripWrapper(opts: string, wrapper: string): string {
 // Other tools that put frame generation or a MAKO layer into a game: only one per game.
 const OTHER_TOOLS: { match: string; name: string }[] = [
   { match: "ls-deck-run", name: "LS Deck" },
-  { match: "decky-mango-limiter", name: "Mango Limiter" },
   { match: "mako-run", name: "MAKO" },
   { match: "mako-launch", name: "MAKO" },
   { match: "lsfg-vk", name: "lsfg-vk" },
@@ -220,6 +219,13 @@ const OTHER_TOOLS: { match: string; name: string }[] = [
 
 function otherTool(opts: string): string | null {
   return OTHER_TOOLS.find((t) => opts.includes(t.match))?.name ?? null;
+}
+
+// The Mango Limiter counts only while it limits the game (its shared status): its launch option
+// stays when its limit is turned off in the running game.
+const mangoLimits = callable<[string], boolean>("mango_limits");
+async function conflictFor(appid: string, opts: string): Promise<string | null> {
+  return otherTool(opts) ?? ((await mangoLimits(appid).catch(() => false)) ? "Mango Limiter" : null);
 }
 
 function addWrapper(opts: string, wrapper: string, appid: string): string {
@@ -901,7 +907,7 @@ async function setGameFromList(g: ListedGame, on: boolean): Promise<string | nul
     const check = await gameCheck(g.appid);
     if (check.anti_cheat && !check.anti_cheat_allowed)
       return "uses anti-cheat. Start it and allow Smooth Frames there first (at your own risk).";
-    const tool = otherTool(await readLaunchOptions(g.appid, g.shortcut));
+    const tool = await conflictFor(g.appid, await readLaunchOptions(g.appid, g.shortcut));
     if (tool) return `${tool} is on for this game. Turn it off there first – only one per game.`;
   }
   const ok = await applyLaunchOptions(g.appid, status.wrapper, on);
@@ -1001,7 +1007,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
           const opts = await readLaunchOptions(app.appid, app.shortcut);
           if (cancelled) return;
           if (g.enabled) setLaunchOk(hasWrapper(opts, status.wrapper));
-          setConflict(otherTool(opts));
+          setConflict(await conflictFor(app.appid, opts));
         } catch {
           /* keep the last value */
         }
@@ -1037,7 +1043,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
     setToggling(true);
     try {
       // only one per game: checked again here (another plugin may have been turned on meanwhile)
-      const tool = on ? otherTool(await readLaunchOptions(app.appid, app.shortcut)) : null;
+      const tool = on ? await conflictFor(app.appid, await readLaunchOptions(app.appid, app.shortcut)) : null;
       if (tool) {
         setConflict(tool);
         setToggleKey((n) => n + 1); // the toggle goes back
