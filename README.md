@@ -106,6 +106,12 @@ games (Steam and non-Steam, the most recently played first, with a search). Swit
 it then needs no restart. The settings appear as usual once the game runs. Games with anti-cheat
 have to be allowed in the running game first.
 
+**OpenGL games** are not supported: the frame generation layer works only with games that draw with
+Vulkan (Proton turns DirectX 9 to 12 into Vulkan, so most Windows games work). For an OpenGL game,
+switch its renderer in its graphics menu if it has one; Unity games often take `-force-d3d11` or
+`-force-vulkan` after `%command%` in their launch options. Decky Mango Limiter can still limit OpenGL
+games.
+
 ## How it works
 
 ```

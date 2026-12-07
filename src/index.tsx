@@ -211,6 +211,7 @@ function stripWrapper(opts: string, wrapper: string): string {
 // Other tools that put frame generation or a MAKO layer into a game: only one per game.
 const OTHER_TOOLS: { match: string; name: string }[] = [
   { match: "ls-deck-run", name: "LS Deck" },
+  { match: "decky-mango-limiter", name: "Mango Limiter" },
   { match: "mako-run", name: "MAKO" },
   { match: "mako-launch", name: "MAKO" },
   { match: "lsfg-vk", name: "lsfg-vk" },
@@ -927,6 +928,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
   const [app, setApp] = useState<RunningApp | null>(currentApp());
   const [game, setGame] = useState<GameState | null>(null);
   const [conflict, setConflict] = useState<string | null>(null);
+  const [toggleKey, setToggleKey] = useState(0); // a new key draws the toggle anew when a change is refused
   const [launchOk, setLaunchOk] = useState(true);
   const [toggling, setToggling] = useState(false);
   const [live, setLive] = useState<Live | null>(null);
@@ -1034,6 +1036,14 @@ function MainContent({ openGames }: { openGames: () => void }) {
     if (!app || !status) return;
     setToggling(true);
     try {
+      // only one per game: checked again here (another plugin may have been turned on meanwhile)
+      const tool = on ? otherTool(await readLaunchOptions(app.appid, app.shortcut)) : null;
+      if (tool) {
+        setConflict(tool);
+        setToggleKey((n) => n + 1); // the toggle goes back
+        toaster.toast({ title: "Smooth Frames", body: `${tool} is on for this game. Turn it off there first – only one per game.` });
+        return;
+      }
       const ok = await applyLaunchOptions(app.appid, status.wrapper, on);
       setGame(await setGameEnabled(app.appid, app.name, on));
       // the layer re-reads its control file within 250 ms
@@ -1099,6 +1109,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
         )}
         <PanelSectionRow>
           <ToggleField
+            key={toggleKey}
             label="Smooth Frames"
             description={
               app ? (

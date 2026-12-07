@@ -76,6 +76,9 @@ export function GamesPage(props: GamesPageProps) {
   const [search, setSearch] = useState("");
   const [shown, setShown] = useState(PAGE);
   const [progress, setProgress] = useState("");
+  // Steam's toggle keeps its own on/off when a change is refused; a new key draws it anew (only then,
+  // so the focus stays on the toggle otherwise)
+  const [rev, setRev] = useState(0);
 
   useEffect(() => {
     listGames(props.installed).then(setGames);
@@ -102,8 +105,10 @@ export function GamesPage(props: GamesPageProps) {
       });
       if (why) toaster.toast({ title: props.plugin, body: `${g.name}: ${why}` });
       setOn(new Set(await props.enabledGames()));
+      if (why) setRev((n) => n + 1); // refused: the toggle goes back
     } catch (e) {
       toaster.toast({ title: props.plugin, body: String(e) });
+      setRev((n) => n + 1);
     } finally {
       setBusy(null);
     }
@@ -131,6 +136,7 @@ export function GamesPage(props: GamesPageProps) {
       }
       setProblem(probs);
       setOn(new Set(await props.enabledGames()));
+      setRev((n) => n + 1);
       toaster.toast({
         title: props.plugin,
         body:
@@ -198,6 +204,7 @@ export function GamesPage(props: GamesPageProps) {
         {matching.slice(0, shown).map((g) => (
           <PanelSectionRow key={g.appid}>
             <ToggleField
+              key={`${g.appid}-${rev}`}
               label={g.name}
               description={
                 problem[g.appid] ? (
