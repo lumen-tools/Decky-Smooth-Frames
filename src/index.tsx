@@ -8,7 +8,7 @@ import {
   ToggleField,
   staticClasses,
 } from "@decky/ui";
-import { callable, definePlugin, routerHook, toaster } from "@decky/api";
+import { callable, definePlugin, toaster } from "@decky/api";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MdSlowMotionVideo } from "react-icons/md";
 import {
@@ -890,7 +890,6 @@ const SCALING_KEYS: (keyof Profile)[] = ["scaling", "scale_mode", "scale_factor"
 // "Manually activate for game": turn Smooth Frames on in a game before it starts (no restart needed)
 // ---------------------------------------------------------------------------------------------
 
-const GAMES_ROUTE = "/decky-smooth-frames/games";
 
 // Turns Smooth Frames on or off in a game that does not need to run: the same as the toggle in a
 // running game (launch option and the game's settings), with the same checks first.
@@ -910,9 +909,10 @@ async function setGameFromList(g: ListedGame, on: boolean): Promise<string | nul
   return null;
 }
 
-function GamesRoute() {
+function GamesView({ onBack }: { onBack: () => void }) {
   return (
     <GamesPage
+      onBack={onBack}
       plugin="Smooth Frames"
       installed={() => installedGames()}
       enabledGames={async () => (await listGames()).filter((g) => g.enabled).map((g) => g.appid)}
@@ -922,7 +922,7 @@ function GamesRoute() {
   );
 }
 
-function Content() {
+function MainContent({ openGames }: { openGames: () => void }) {
   const [status, setStatus] = useState<LayerStatus | null>(null);
   const [app, setApp] = useState<RunningApp | null>(currentApp());
   const [game, setGame] = useState<GameState | null>(null);
@@ -1202,7 +1202,7 @@ function Content() {
       )}
 
       <OpenGamesButton
-        route={GAMES_ROUTE}
+        onOpen={openGames}
         description={`Turn Smooth Frames on for a game before it starts: no restart needed. On in ${enabledCount} game${enabledCount === 1 ? "" : "s"}.`}
       />
 
@@ -1256,12 +1256,17 @@ async function migrateLaunchOptions() {
   }
 }
 
+// The plugin's panel: its settings, or the list of "Manually activate for game" in the same panel.
+function Content() {
+  const [games, setGames] = useState(false);
+  return games ? <GamesView onBack={() => setGames(false)} /> : <MainContent openGames={() => setGames(true)} />;
+}
+
 export default definePlugin(() => {
   migrateLaunchOptions();
   getStatus()
     .then((s) => startSteamSync(deckRates(s.deck_model)))
     .catch(() => startSteamSync(deckRates(null)));
-  routerHook.addRoute(GAMES_ROUTE, GamesRoute, { exact: true });
   return {
   name: "Decky Smooth Frames",
   titleView: <div className={staticClasses.Title}>Smooth Frames</div>,
@@ -1269,7 +1274,6 @@ export default definePlugin(() => {
   icon: <MdSlowMotionVideo />,
   onDismount() {
     stopSteamSync();
-    routerHook.removeRoute(GAMES_ROUTE);
   },
   };
 });

@@ -1,11 +1,11 @@
-// "Manually activate for game": a page with the installed games, where a game can be turned on
-// before it starts, so it needs no restart. Only on or off here: the settings appear as usual once
+// "Manually activate for game": a view inside the plugin's panel with the installed games, where a
+// game can be turned on or off before it starts, so it needs no restart. Only on or off here: the settings appear as usual once
 // the game runs. Turning it on in a running game stays as it was.
 // Same file in all lumen-tools Decky plugins; each plugin passes what turning a game on means.
 // Finding the games is adapted from Decky LSFG-VK by Kurt Himebauch (BSD-3-Clause,
 // https://github.com/xXJSONDeruloXx/decky-lsfg-vk): Steam games from the backend (the libraries'
 // appmanifest files), non-Steam games from Steam's shortcuts.
-import { ButtonItem, Navigation, PanelSection, PanelSectionRow, TextField, ToggleField } from "@decky/ui";
+import { ButtonItem, PanelSection, PanelSectionRow, TextField, ToggleField } from "@decky/ui";
 import { toaster } from "@decky/api";
 import { useEffect, useMemo, useState } from "react";
 
@@ -26,6 +26,8 @@ export interface GamesPageProps {
   setGame: (game: ListedGame, on: boolean) => Promise<string | null>;
   // one line under the list: what happens when the game starts
   note: string;
+  // back to the plugin's settings
+  onBack: () => void;
 }
 
 const PAGE = 40; // games shown at once (more with "Show more")
@@ -105,9 +107,15 @@ export function GamesPage(props: GamesPageProps) {
   };
 
   return (
-    // the page sits below Steam's header; it scrolls on its own
-    <div style={{ marginTop: "40px", height: "calc(100% - 40px)", overflowY: "auto" }}>
-      <PanelSection title={`${props.plugin}: Manually activate for game`}>
+    <>
+      <PanelSection>
+        <PanelSectionRow>
+          <ButtonItem layout="below" onClick={props.onBack}>
+            ← Back
+          </ButtonItem>
+        </PanelSectionRow>
+      </PanelSection>
+      <PanelSection title="Manually activate for game">
         <PanelSectionRow>
           <div style={{ fontSize: "12px", color: "#8b929a" }}>{props.note}</div>
         </PanelSectionRow>
@@ -158,22 +166,19 @@ export function GamesPage(props: GamesPageProps) {
           </PanelSectionRow>
         )}
       </PanelSection>
-    </div>
+    </>
   );
 }
 
-// The button in the plugin's panel that opens the page.
-export function OpenGamesButton({ route, description }: { route: string; description: string }) {
+// The button in the plugin's panel that opens the list (in the same panel).
+export function OpenGamesButton({ onOpen, description }: { onOpen: () => void; description: string }) {
   return (
     <PanelSection>
       <PanelSectionRow>
         <ButtonItem
           layout="below"
           description={description}
-          onClick={() => {
-            Navigation.CloseSideMenus();
-            Navigation.Navigate(route);
-          }}
+          onClick={onOpen}
         >
           Manually activate for game
         </ButtonItem>
