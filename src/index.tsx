@@ -8,7 +8,7 @@ import {
   ToggleField,
   staticClasses,
 } from "@decky/ui";
-import { callable, definePlugin, toaster } from "@decky/api";
+import { callable, definePlugin, routerHook, toaster } from "@decky/api";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MdSlowMotionVideo } from "react-icons/md";
 import {
@@ -22,6 +22,7 @@ import {
   syncSteam,
   useSteamNote,
 } from "./steam";
+import { GamesPage, ListedGame, OpenGamesButton } from "./games";
 
 // ---------------------------------------------------------------------------------------------
 // backend
@@ -136,6 +137,8 @@ const getLiveStatus = callable<[string], Live>("get_live_status");
 const setAntiCheatAllowed = callable<[string, boolean], GameState>("set_anti_cheat_allowed");
 const getAntiCheatAllowedCount = callable<[], number>("get_anti_cheat_allowed_count");
 const resetAntiCheat = callable<[], number>("reset_anti_cheat");
+const installedGames = callable<[], { appid: string; name: string }[]>("installed_games");
+const gameCheck = callable<[string], { anti_cheat: boolean; anti_cheat_allowed: boolean }>("game_check");
 
 // ---------------------------------------------------------------------------------------------
 // Steam launch options
@@ -883,6 +886,42 @@ const SCALING_KEYS: (keyof Profile)[] = ["scaling", "scale_mode", "scale_factor"
 // main panel
 // ---------------------------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------------------------
+// "Manually activate for game": turn Smooth Frames on in a game before it starts (no restart needed)
+// ---------------------------------------------------------------------------------------------
+
+const GAMES_ROUTE = "/decky-smooth-frames/games";
+
+// Turns Smooth Frames on or off in a game that does not need to run: the same as the toggle in a
+// running game (launch option and the game's settings), with the same checks first.
+async function setGameFromList(g: ListedGame, on: boolean): Promise<string | null> {
+  const status = await getStatus();
+  if (on) {
+    if (!status.installed) return "the frame generation layer is missing (open Smooth Frames and press Repair).";
+    const check = await gameCheck(g.appid);
+    if (check.anti_cheat && !check.anti_cheat_allowed)
+      return "uses anti-cheat. Start it and allow Smooth Frames there first (at your own risk).";
+    const tool = otherTool(await readLaunchOptions(g.appid, g.shortcut));
+    if (tool) return `${tool} is on for this game. Turn it off there first – only one per game.`;
+  }
+  const ok = await applyLaunchOptions(g.appid, status.wrapper, on);
+  if (!ok) return "could not change the launch options.";
+  await setGameEnabled(g.appid, g.name, on);
+  return null;
+}
+
+function GamesRoute() {
+  return (
+    <GamesPage
+      plugin="Smooth Frames"
+      installed={() => installedGames()}
+      enabledGames={async () => (await listGames()).filter((g) => g.enabled).map((g) => g.appid)}
+      setGame={setGameFromList}
+      note="Turn Smooth Frames on for a game before you start it: it is then active from the first start, without a restart. The settings appear as usual once the game runs. You can still turn it on in a running game, then restart the game once."
+    />
+  );
+}
+
 function Content() {
   const [status, setStatus] = useState<LayerStatus | null>(null);
   const [app, setApp] = useState<RunningApp | null>(currentApp());
@@ -1065,7 +1104,7 @@ function Content() {
               app ? (
                 <GameLine app={app} live={layerReady ? live : null} enabled={enabled} launchOk={launchOk} />
               ) : (
-                "Start a game to turn Smooth Frames on for it."
+                "Start a game to turn Smooth Frames on for it, or turn it on before the start with Manually activate for game below."
               )
             }
             checked={enabled}
@@ -1162,6 +1201,11 @@ function Content() {
         </PanelSection>
       )}
 
+      <OpenGamesButton
+        route={GAMES_ROUTE}
+        description={`Turn Smooth Frames on for a game before it starts: no restart needed. On in ${enabledCount} game${enabledCount === 1 ? "" : "s"}.`}
+      />
+
       <AntiCheatReset
         count={antiCheatCount}
         onReset={async () => {
@@ -1217,6 +1261,7 @@ export default definePlugin(() => {
   getStatus()
     .then((s) => startSteamSync(deckRates(s.deck_model)))
     .catch(() => startSteamSync(deckRates(null)));
+  routerHook.addRoute(GAMES_ROUTE, GamesRoute, { exact: true });
   return {
   name: "Decky Smooth Frames",
   titleView: <div className={staticClasses.Title}>Smooth Frames</div>,
@@ -1224,6 +1269,7 @@ export default definePlugin(() => {
   icon: <MdSlowMotionVideo />,
   onDismount() {
     stopSteamSync();
+    routerHook.removeRoute(GAMES_ROUTE);
   },
   };
 });

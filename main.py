@@ -313,6 +313,72 @@ def plugin_running(plugin):
 
 # --- lumen-tools shared status (end) ---
 
+
+# --- lumen-tools installed games (begin) ---
+# The installed Steam games for "Manually activate for game" (same block in all lumen-tools Decky
+# plugins). The approach is adapted from Decky LSFG-VK by Kurt Himebauch (BSD-3-Clause,
+# https://github.com/xXJSONDeruloXx/decky-lsfg-vk): the games come from the appmanifest files of
+# every Steam library, and Proton, the Steam Linux Runtimes and other tools are left out. Non-Steam
+# games are added by the frontend (Steam's shortcuts).
+NOT_GAMES = {
+    "858280", "961940", "1054830", "1113280", "1245040", "1420170", "1493710", "1580130", "1887720",
+    "2180100", "2348590", "2805730", "3658110", "4628710", "4628740", "4427310",  # Proton
+    "1070560", "1391110", "1628350", "4183110", "4185400", "4690330",  # Steam Linux Runtime
+    "228980",  # Steamworks Common Redistributables
+    "3029110", "3127680",  # Lepton, FEX
+    "993090",  # Lossless Scaling (a tool here, not a game)
+}
+
+
+def steam_libraries():
+    """Every Steam library folder (Steam's own and the ones in libraryfolders.vdf), each once."""
+    found = []
+    for root in _STEAM_ROOTS:
+        found.append(root)
+        for vdf in (os.path.join(root, "steamapps", "libraryfolders.vdf"),
+                    os.path.join(root, "config", "libraryfolders.vdf")):
+            try:
+                with open(vdf, encoding="utf-8", errors="replace") as fh:
+                    for m in re.finditer(r'(?m)^\s*"path"\s+"((?:\\.|[^"])*)"', fh.read()):
+                        found.append(m.group(1).replace('\\"', '"').replace("\\\\", "\\"))
+            except OSError:
+                pass
+    seen, out = set(), []
+    for path in found:
+        real = os.path.realpath(path)
+        if real not in seen and os.path.isdir(os.path.join(path, "steamapps")):
+            seen.add(real)
+            out.append(path)
+    return out
+
+
+def installed_games():
+    """The installed Steam games: [{"appid", "name"}], tools left out."""
+    games = {}
+    for lib in steam_libraries():
+        folder = os.path.join(lib, "steamapps")
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            continue
+        for n in names:
+            m = re.fullmatch(r"appmanifest_(\d+)\.acf", n)
+            if not m or m.group(1) in NOT_GAMES or m.group(1) in games:
+                continue
+            name = ""
+            try:
+                with open(os.path.join(folder, n), encoding="utf-8", errors="replace") as fh:
+                    for line in fh:
+                        parts = line.strip().split('"')
+                        if len(parts) >= 4 and parts[1].lower() == "name":
+                            name = parts[3]
+                            break
+            except OSError:
+                continue
+            games[m.group(1)] = {"appid": m.group(1), "name": name or f"App {m.group(1)}"}
+    return sorted(games.values(), key=lambda g: g["name"].lower())
+# --- lumen-tools installed games (end) ---
+
 LAYER_VERSION = "1.3.1"
 LAYER_NAME = "VK_LAYER_DECKY_SMOOTH_FRAMES"
 LAYER_ENABLE_VAR = "SMOOTH_FRAMES_ENABLE"
@@ -1478,6 +1544,16 @@ class Plugin:
             self.store.compare.pop(appid, None)
         await self._run(self.store.write_env_files)
         return self._game_view(appid)
+
+    async def installed_games(self) -> list:
+        """The installed Steam games, for "Manually activate for game"."""
+        return await self._run(installed_games)
+
+    async def game_check(self, appid) -> dict:
+        """Before a game is turned on from the list: whether it uses anti-cheat and the user allowed it."""
+        appid = valid_appid(appid)
+        return {"anti_cheat": await self._run(has_anti_cheat, appid),
+                "anti_cheat_allowed": await self._run(anti_cheat_allowed, appid)}
 
     async def get_game(self, appid) -> dict:
         return self._game_view(valid_appid(appid))

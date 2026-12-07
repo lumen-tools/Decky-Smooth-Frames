@@ -1,0 +1,183 @@
+// "Manually activate for game": a page with the installed games, where a game can be turned on
+// before it starts, so it needs no restart. Only on or off here: the settings appear as usual once
+// the game runs. Turning it on in a running game stays as it was.
+// Same file in all lumen-tools Decky plugins; each plugin passes what turning a game on means.
+// Finding the games is adapted from Decky LSFG-VK by Kurt Himebauch (BSD-3-Clause,
+// https://github.com/xXJSONDeruloXx/decky-lsfg-vk): Steam games from the backend (the libraries'
+// appmanifest files), non-Steam games from Steam's shortcuts.
+import { ButtonItem, Navigation, PanelSection, PanelSectionRow, TextField, ToggleField } from "@decky/ui";
+import { toaster } from "@decky/api";
+import { useEffect, useMemo, useState } from "react";
+
+export interface ListedGame {
+  appid: string;
+  name: string;
+  shortcut: boolean;
+  lastPlayed: number; // seconds since 1970, 0 if never
+}
+
+export interface GamesPageProps {
+  plugin: string; // shown in messages
+  // the installed Steam games from the backend
+  installed: () => Promise<{ appid: string; name: string }[]>;
+  // the games the plugin is on in now
+  enabledGames: () => Promise<string[]>;
+  // turns the plugin on or off in a game; returns null if it worked, else why not
+  setGame: (game: ListedGame, on: boolean) => Promise<string | null>;
+  // one line under the list: what happens when the game starts
+  note: string;
+}
+
+const PAGE = 40; // games shown at once (more with "Show more")
+
+function lastPlayed(appid: string): number {
+  try {
+    return Number(appStore.GetAppOverviewByAppID(Number(appid))?.rt_last_time_played) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+async function nonSteamGames(): Promise<{ appid: string; name: string }[]> {
+  const apps = (window as any).SteamClient?.Apps;
+  if (typeof apps?.GetAllShortcuts !== "function") return [];
+  try {
+    const list = await apps.GetAllShortcuts();
+    if (!Array.isArray(list)) return [];
+    return list.flatMap((s: any) => {
+      const appid = Number(s?.appid);
+      const name = s?.data?.strAppName;
+      if (!Number.isInteger(appid) || appid === 0 || typeof name !== "string" || !name) return [];
+      return [{ appid: String(appid >>> 0), name }];
+    });
+  } catch {
+    return [];
+  }
+}
+
+// Steam and non-Steam games, the most recently played first, then by name.
+export async function listGames(installed: () => Promise<{ appid: string; name: string }[]>): Promise<ListedGame[]> {
+  const [steam, shortcuts] = await Promise.all([installed().catch(() => []), nonSteamGames()]);
+  const all = new Map<string, ListedGame>();
+  for (const g of steam) all.set(g.appid, { ...g, shortcut: false, lastPlayed: lastPlayed(g.appid) });
+  for (const g of shortcuts) all.set(g.appid, { ...g, shortcut: true, lastPlayed: lastPlayed(g.appid) });
+  return [...all.values()].sort((a, b) => b.lastPlayed - a.lastPlayed || a.name.localeCompare(b.name));
+}
+
+export function GamesPage(props: GamesPageProps) {
+  const [games, setGames] = useState<ListedGame[] | null>(null);
+  const [on, setOn] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Record<string, string>>({});
+  const [search, setSearch] = useState("");
+  const [shown, setShown] = useState(PAGE);
+
+  useEffect(() => {
+    listGames(props.installed).then(setGames);
+    props
+      .enabledGames()
+      .then((ids) => setOn(new Set(ids)))
+      .catch(() => {});
+  }, []);
+
+  const matching = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return (games ?? []).filter((g) => !q || g.name.toLowerCase().includes(q));
+  }, [games, search]);
+
+  const toggle = async (g: ListedGame, value: boolean) => {
+    setBusy(g.appid);
+    try {
+      const why = await props.setGame(g, value);
+      setProblem((p) => {
+        const next = { ...p };
+        if (why) next[g.appid] = why;
+        else delete next[g.appid];
+        return next;
+      });
+      if (why) toaster.toast({ title: props.plugin, body: `${g.name}: ${why}` });
+      setOn(new Set(await props.enabledGames()));
+    } catch (e) {
+      toaster.toast({ title: props.plugin, body: String(e) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    // the page sits below Steam's header; it scrolls on its own
+    <div style={{ marginTop: "40px", height: "calc(100% - 40px)", overflowY: "auto" }}>
+      <PanelSection title={`${props.plugin}: Manually activate for game`}>
+        <PanelSectionRow>
+          <div style={{ fontSize: "12px", color: "#8b929a" }}>{props.note}</div>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <TextField
+            label="Search"
+            value={search}
+            onChange={(e: any) => {
+              setSearch(e?.target?.value ?? "");
+              setShown(PAGE);
+            }}
+          />
+        </PanelSectionRow>
+        {games === null && (
+          <PanelSectionRow>
+            <div>Loading games…</div>
+          </PanelSectionRow>
+        )}
+        {games !== null && matching.length === 0 && (
+          <PanelSectionRow>
+            <div>{search ? "No game matches." : "No installed games found."}</div>
+          </PanelSectionRow>
+        )}
+        {matching.slice(0, shown).map((g) => (
+          <PanelSectionRow key={g.appid}>
+            <ToggleField
+              label={g.name}
+              description={
+                problem[g.appid] ? (
+                  <span style={{ color: "#d6a01d" }}>{problem[g.appid]}</span>
+                ) : on.has(g.appid) ? (
+                  `On: ${props.plugin} is active from this game's next start.`
+                ) : g.shortcut ? (
+                  "Non-Steam game"
+                ) : undefined
+              }
+              checked={on.has(g.appid)}
+              disabled={busy !== null}
+              onChange={(v: boolean) => toggle(g, v)}
+            />
+          </PanelSectionRow>
+        ))}
+        {matching.length > shown && (
+          <PanelSectionRow>
+            <ButtonItem layout="below" onClick={() => setShown((n) => n + PAGE)}>
+              Show more ({matching.length - shown} left)
+            </ButtonItem>
+          </PanelSectionRow>
+        )}
+      </PanelSection>
+    </div>
+  );
+}
+
+// The button in the plugin's panel that opens the page.
+export function OpenGamesButton({ route, description }: { route: string; description: string }) {
+  return (
+    <PanelSection>
+      <PanelSectionRow>
+        <ButtonItem
+          layout="below"
+          description={description}
+          onClick={() => {
+            Navigation.CloseSideMenus();
+            Navigation.Navigate(route);
+          }}
+        >
+          Manually activate for game
+        </ButtonItem>
+      </PanelSectionRow>
+    </PanelSection>
+  );
+}

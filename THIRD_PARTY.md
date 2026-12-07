@@ -83,3 +83,12 @@ Built with the Decky plugin tooling. Parts of two libraries are bundled into the
   License 2.0 (`licenses/Apache-2.0.txt`). Source: https://github.com/google/material-design-icons.
 
 **@decky/ui** is not bundled: Decky Loader provides it at runtime.
+
+## Decky LSFG-VK (approach adapted)
+
+How *Manually activate for game* finds the installed games (Steam games from the appmanifest files
+of every Steam library, without Proton, the Steam Linux Runtimes and other tools; non-Steam games from
+Steam's shortcuts) is adapted from Decky LSFG-VK
+(https://github.com/xXJSONDeruloXx/decky-lsfg-vk), in `main.py` ("lumen-tools installed games") and
+`src/games.tsx`: BSD 3-Clause License, Copyright (c) 2025, Kurt Himebauch (JSON Derulo). The licence
+text is in `licenses/decky-lsfg-vk-LICENSE.txt`.

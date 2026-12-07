@@ -101,6 +101,11 @@ Resolution, renders the game smaller and scales it up before frame generation.
    layer is loaded when the game starts). Then switch on *Frame Generation* and/or *Scaling*.
    Frame generation and the limit switch instantly in that game.
 
+Or turn a game on before you start it: **Manually activate for game** opens a list of the installed
+games (Steam and non-Steam, the most recently played first, with a search). Switch the game on there;
+it then needs no restart. The settings appear as usual once the game runs. Games with anti-cheat
+have to be allowed in the running game first.
+
 ## How it works
 
 ```
@@ -193,6 +198,8 @@ FSR 1 (EASU + RCAS) and makes Steam's frame limit work while scaling. It additio
 - AMD FidelityFX Super Resolution 1 and FidelityFX Optical Flow – Advanced Micro Devices, Inc. (MIT)
 - [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader), its plugin template and
   `@decky/api` – Steam Deck Homebrew
+- [Decky LSFG-VK](https://github.com/xXJSONDeruloXx/decky-lsfg-vk) by Kurt Himebauch – how the list of
+  installed games is found (BSD-3-Clause)
 - [React Icons](https://github.com/react-icons/react-icons) with Google's Material Design icons
 
 ## License
