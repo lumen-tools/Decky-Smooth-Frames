@@ -60,8 +60,6 @@ interface GameState {
   profile: Profile;
   // Compare (A/B) is on for the running session
   compare: boolean;
-  // the game uses anti-cheat and is not allowed: Smooth Frames leaves it untouched
-  anti_cheat_blocked?: boolean;
 }
 
 interface GameEntry {
@@ -108,7 +106,6 @@ interface Live {
   mangohud?: boolean; // this session's real frames are held by MangoHud
   restart_needed?: boolean;
   anti_cheat?: boolean; // the game's folder holds anti-cheat files
-  anti_cheat_allowed?: boolean; // the user allowed it (in Smooth Frames or LS Deck)
   shader?: string; // DeckGlass' shader in this game
   scaling?: {
     active: boolean;
@@ -134,11 +131,8 @@ const getLaunchMigration = callable<[], { needed: boolean; old_wrapper_name: str
 );
 const setLaunchMigrationDone = callable<[], boolean>("set_launch_migration_done");
 const getLiveStatus = callable<[string], Live>("get_live_status");
-const setAntiCheatAllowed = callable<[string, boolean], GameState>("set_anti_cheat_allowed");
-const getAntiCheatAllowedCount = callable<[], number>("get_anti_cheat_allowed_count");
-const resetAntiCheat = callable<[], number>("reset_anti_cheat");
 const installedGames = callable<[], { appid: string; name: string }[]>("installed_games");
-const gameCheck = callable<[string], { anti_cheat: boolean; anti_cheat_allowed: boolean }>("game_check");
+const gameCheck = callable<[string], { anti_cheat: boolean }>("game_check");
 
 // ---------------------------------------------------------------------------------------------
 // Steam launch options
@@ -255,8 +249,8 @@ async function applyLaunchOptions(appid: string, wrapper: string, enable: boolea
 
 // ---------------------------------------------------------------------------------------------
 // The Deck's refresh rates and anti-cheat (same code in Decky Smooth Frames and LS Deck). Steam's
-// frame limit and refresh rate are set in steam.tsx. Games with anti-cheat are left untouched until
-// the user allows them (shared by both plugins).
+// frame limit and refresh rate are set in steam.tsx. Games with anti-cheat get a notice, nothing
+// is blocked.
 // ---------------------------------------------------------------------------------------------
 
 // The refresh rates of the Deck's built-in screen (until Steam reports the screen's own).
@@ -284,74 +278,15 @@ function Warning({ tone, title, children }: { tone: "red" | "yellow"; title: str
   );
 }
 
-// A game with anti-cheat: untouched until allowed, at the user's own risk (remembered, in both plugins).
-function AntiCheatNotice({
-  plugin,
-  allowed,
-  onAllow,
-}: {
-  plugin: string;
-  allowed: boolean;
-  onAllow: (allow: boolean) => Promise<void>;
-}) {
-  const [busy, setBusy] = useState(false);
-  const run = async (allow: boolean) => {
-    setBusy(true);
-    try {
-      await onAllow(allow);
-    } finally {
-      setBusy(false);
-    }
-  };
-  if (allowed)
-    return (
-      <>
-        <PanelSectionRow>
-          <div style={{ fontSize: "12px", color: "#d6a01d" }}>
-            This game uses anti-cheat. You allowed {plugin} in it, at your own risk.
-          </div>
-        </PanelSectionRow>
-        <PanelSectionRow>
-          <ButtonItem layout="below" disabled={busy} onClick={() => run(false)}>
-            Ignore this game again
-          </ButtonItem>
-        </PanelSectionRow>
-      </>
-    );
+// A game with anti-cheat: only a notice, nothing is blocked.
+function AntiCheatNotice({ plugin }: { plugin: string }) {
   return (
-    <>
-      <PanelSectionRow>
-        <Warning tone="red" title="This game uses anti-cheat">
-          {plugin} stays off in it. Frame generation and the frame limit run inside the game, and an anti-cheat could take that
-          for a cheat and ban the account, above all in online games.
-        </Warning>
-      </PanelSectionRow>
-      <PanelSectionRow>
-        <ButtonItem layout="below" disabled={busy} onClick={() => run(true)}>
-          Use anyway (at your own risk)
-        </ButtonItem>
-      </PanelSectionRow>
-    </>
-  );
-}
-
-// Takes back every "Use anyway" (in both plugins): those games are left untouched again.
-function AntiCheatReset({ count, onReset }: { count: number; onReset: () => Promise<void> }) {
-  if (count <= 0) return null;
-  return (
-    <PanelSection title="Anti-Cheat">
-      <PanelSectionRow>
-        <div style={{ fontSize: "12px", color: "#b8bcbf" }}>
-          {count === 1 ? "1 game with anti-cheat is" : `${count} games with anti-cheat are`} allowed, at your own risk (in Decky Smooth
-          Frames and LS Deck).
-        </div>
-      </PanelSectionRow>
-      <PanelSectionRow>
-        <ButtonItem layout="below" onClick={onReset}>
-          Ignore all anti-cheat games again
-        </ButtonItem>
-      </PanelSectionRow>
-    </PanelSection>
+    <PanelSectionRow>
+      <Warning tone="yellow" title="This game uses anti-cheat">
+        {plugin} runs in it at your own risk: frame generation and the frame limit run inside the game, and an anti-cheat
+        could take that for a cheat, above all in online games.
+      </Warning>
+    </PanelSectionRow>
   );
 }
 
@@ -904,11 +839,11 @@ async function setGameFromList(g: ListedGame, on: boolean): Promise<string | nul
   const status = await getStatus();
   if (on) {
     if (!status.installed) return "the frame generation layer is missing (open Smooth Frames and press Repair).";
-    const check = await gameCheck(g.appid);
-    if (check.anti_cheat && !check.anti_cheat_allowed)
-      return "uses anti-cheat. Start it and allow Smooth Frames there first (at your own risk).";
     const tool = await conflictFor(g.appid, await readLaunchOptions(g.appid, g.shortcut));
     if (tool) return `${tool} is on for this game. Turn it off there first – only one per game.`;
+    const check = await gameCheck(g.appid);
+    if (check.anti_cheat)
+      toaster.toast({ title: "Smooth Frames", body: `${g.name} uses anti-cheat. Smooth Frames runs in it at your own risk; an anti-cheat could take it for a cheat, above all online.` });
   }
   const ok = await applyLaunchOptions(g.appid, status.wrapper, on);
   if (!ok) return "could not change the launch options.";
@@ -969,17 +904,10 @@ function MainContent({ openGames }: { openGames: () => void }) {
 
   const refreshStatus = useCallback(async () => setStatus(await getStatus()), []);
   const refreshGames = useCallback(async () => setGames(await listGames()), []);
-  const [antiCheatCount, setAntiCheatCount] = useState(0);
-  const refreshAntiCheatCount = useCallback(async () => setAntiCheatCount(await getAntiCheatAllowedCount()), []);
-  const refreshLive = useCallback(async () => {
-    const a = currentApp();
-    if (a) setLive(await getLiveStatus(a.appid));
-  }, []);
 
   useEffect(() => {
     refreshStatus();
     refreshGames();
-    refreshAntiCheatCount();
   }, []);
 
   // follow the running game
@@ -1089,8 +1017,6 @@ function MainContent({ openGames }: { openGames: () => void }) {
 
   const layerReady = !!status?.installed;
   const enabled = !!game?.enabled;
-  // anti-cheat game not allowed: Smooth Frames stays off in it
-  const acBlocked = !!live?.anti_cheat && !live?.anti_cheat_allowed;
   const prof = game?.profile;
   // frames per second on screen: real × 2 with frame generation, real only in Compare
   const output = enabled && prof && prof.fg && prof.limit > 0 ? (game?.compare ? prof.limit : prof.limit * 2) : 0;
@@ -1129,17 +1055,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
             onChange={toggleGame}
           />
         </PanelSectionRow>
-        {app && live?.anti_cheat && (
-          <AntiCheatNotice
-            plugin="Smooth Frames"
-            allowed={!!live.anti_cheat_allowed}
-            onAllow={async (allow) => {
-              setGame(await setAntiCheatAllowed(app.appid, allow));
-              await refreshLive();
-              await refreshAntiCheatCount();
-            }}
-          />
-        )}
+        {app && live?.anti_cheat && <AntiCheatNotice plugin="Smooth Frames" />}
         {app && conflict && (
           <PanelSectionRow>
             <div style={{ color: TONE_COLOR.yellow }}>
@@ -1149,7 +1065,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
             </div>
           </PanelSectionRow>
         )}
-        {app && enabled && !acBlocked && prof?.fg && (
+        {app && enabled && prof?.fg && (
           <PanelSectionRow>
             <SteamPart
               output={output}
@@ -1162,7 +1078,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
             />
           </PanelSectionRow>
         )}
-        {app && enabled && !acBlocked && prof?.fg && (
+        {app && enabled && prof?.fg && (
           <PanelSectionRow>
             <ToggleField
               label="Set Steam's refresh rate"
@@ -1175,7 +1091,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
             />
           </PanelSectionRow>
         )}
-        {app && enabled && !acBlocked && prof?.fg && !!live?.shader && (
+        {app && enabled && prof?.fg && !!live?.shader && (
           <PanelSectionRow>
             <div style={{ fontSize: "12px", color: TONE_COLOR.yellow }}>
               DeckGlass also shows a shader in this game ({live.shader}). Both work together, but the shader then runs on every
@@ -1185,7 +1101,6 @@ function MainContent({ openGames }: { openGames: () => void }) {
         )}
         {app && game?.enabled && (
           <GameSettings
-            disabled={acBlocked}
             mangohud={!!status?.mangohud}
             rates={rates}
             free={!!live?.external || steamNote.vrr}
@@ -1221,16 +1136,6 @@ function MainContent({ openGames }: { openGames: () => void }) {
       <OpenGamesButton
         onOpen={openGames}
         description={`Turn Smooth Frames on for a game before it starts: no restart needed. On in ${enabledCount} game${enabledCount === 1 ? "" : "s"}.`}
-      />
-
-      <AntiCheatReset
-        count={antiCheatCount}
-        onReset={async () => {
-          const n = await resetAntiCheat();
-          toaster.toast({ title: "Smooth Frames", body: `${n} anti-cheat game${n === 1 ? " is" : "s are"} ignored again.` });
-          await refreshAntiCheatCount();
-          await refreshLive();
-        }}
       />
 
         <PanelSection>
