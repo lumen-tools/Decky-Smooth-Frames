@@ -339,7 +339,7 @@ def installed_games():
 # MangoHud for Flatpak apps (e.g. RetroDECK, Heroic). The system's Vulkan layers do not reach into a
 # Flatpak: there MangoHud comes from Flathub's extension org.freedesktop.Platform.VulkanLayer.MangoHud,
 # one per runtime version (24.08, 25.08 ...), and Flatpak does not install it with the apps. Kept up
-# to date automatically (a switch in the panel, shared by all lumen-tools plugins): for every runtime
+# to date automatically when the plugin starts ("Check now" in the panel runs it at once): for every runtime
 # version the installed Flatpaks use (the versions of their graphics drivers,
 # org.freedesktop.Platform.GL.default, "-extra" variants included) MangoHud is installed or updated;
 # MangoHud versions no Flatpak uses any more are removed. Nothing else is touched.
@@ -385,10 +385,9 @@ def _flatpak_mangohud_save(data):
 
 
 def flatpak_mangohud_state():
-    """{"on", "time", "state", "text"}: the switch (on unless turned off) and the last result."""
+    """{"time", "state", "text"}: the last result."""
     data = flatpak_mangohud_load()
-    return {"on": data.get("on", True) is not False, "time": int(data.get("time") or 0),
-            "state": str(data.get("state") or ""), "text": str(data.get("text") or "")}
+    return {"time": int(data.get("time") or 0), "state": str(data.get("state") or ""), "text": str(data.get("text") or "")}
 
 
 def _offline(out):
@@ -474,35 +473,21 @@ def _flatpak_mangohud_run():
 
 
 def flatpak_mangohud_check(force=False):
-    """Runs the check once at a time across all lumen-tools plugins. Not forced: skipped (the last
-    result is returned) when it is turned off or another plugin checked within FLATPAK_RECENT."""
+    """Runs the check once at a time across all lumen-tools plugins. Automatic (not forced): skipped
+    when another plugin checked within FLATPAK_RECENT (the last result is returned)."""
     os.makedirs(SHARED_DIR, exist_ok=True)
     with open(FLATPAK_LOCK_FILE, "a", encoding="utf-8") as lock:
         _shared_own(FLATPAK_LOCK_FILE)
         _fp_fcntl.flock(lock, _fp_fcntl.LOCK_EX)
         try:
             data = flatpak_mangohud_load()
-            on = data.get("on", True) is not False
-            if not force and (not on or time.time() - float(data.get("time") or 0) < FLATPAK_RECENT):
+            if not force and time.time() - float(data.get("time") or 0) < FLATPAK_RECENT:
                 return flatpak_mangohud_state()
             result = _flatpak_mangohud_run()
-            _flatpak_mangohud_save({**data, "on": on, "time": int(time.time()), **result})
+            _flatpak_mangohud_save({"time": int(time.time()), **result})
             return flatpak_mangohud_state()
         finally:
             _fp_fcntl.flock(lock, _fp_fcntl.LOCK_UN)
-
-
-def flatpak_mangohud_set(on):
-    """The switch. On: checks at once and returns the result. Off: says what that means."""
-    data = flatpak_mangohud_load()
-    data["on"] = bool(on)
-    if not on:
-        data.update(state="off", text="Off: MangoHud for Flatpak apps (e.g. RetroDECK) is no longer kept up to date. "
-                                      "Versions already installed stay.")
-        _flatpak_mangohud_save(data)
-        return flatpak_mangohud_state()
-    _flatpak_mangohud_save(data)
-    return flatpak_mangohud_check(force=True)
 # --- lumen-tools mangohud flatpak (end) ---
 
 LAYER_VERSION = "1.3.1"
@@ -1624,9 +1609,10 @@ class Plugin:
     async def mangohud_flatpak_state(self) -> dict:
         return flatpak_mangohud_state()
 
-    async def set_mangohud_flatpak(self, on: bool) -> dict:
-        r = await asyncio.get_running_loop().run_in_executor(None, flatpak_mangohud_set, bool(on))
-        decky.logger.info("MangoHud for Flatpak apps (switch %s): %s", "on" if on else "off", r.get("text"))
+    async def check_mangohud_flatpak(self) -> dict:
+        """The "Check now" button: checks at once."""
+        r = await asyncio.get_running_loop().run_in_executor(None, lambda: flatpak_mangohud_check(force=True))
+        decky.logger.info("MangoHud for Flatpak apps (checked by hand): %s", r.get("text"))
         return r
 
     async def _run(self, fn, *args):

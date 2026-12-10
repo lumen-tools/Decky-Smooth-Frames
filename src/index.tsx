@@ -1179,7 +1179,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
         onOpen={openGames}
         description={`Turn Smooth Frames on for a game before it starts: no restart needed. On in ${enabledCount} game${enabledCount === 1 ? "" : "s"}.`}
       />
-      <MangoFlatpakSection plugin="Decky Smooth Frames" />
+      <MangoFlatpakSection />
 
         <PanelSection>
           <PanelSectionRow>

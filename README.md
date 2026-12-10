@@ -170,11 +170,11 @@ of 30 on the LCD, about 90 with 45 on the OLED).
 ## Flatpak apps (e.g. RetroDECK)
 
 Games that run inside a Flatpak app (RetroDECK, Heroic, …) only get MangoHud from Flathub's MangoHud extension, one
-version per Flatpak runtime (24.08, 25.08, …), and Flatpak does not install it with the apps. **MangoHud for Flatpak
-apps** (on by default, in the panel) takes care of it: when the plugin starts, it installs or updates MangoHud for every
-runtime version your Flatpak apps use and removes versions nothing uses any more. Nothing else is touched. Turned on in
-the panel, it checks at once and says what it did. The same switch is in Decky Mango Limiter, LS Deck and Decky Smooth
-Frames; one check is enough for all of them.
+version per Flatpak runtime (24.08, 25.08, …), and Flatpak does not install it with the apps. The plugin takes care
+of it automatically: when it starts, it installs or updates MangoHud for every runtime version your Flatpak apps use and
+removes versions nothing uses any more. Nothing else is touched. **Check now** (in the panel, under *MangoHud for Flatpak
+apps*) does the same at once and shows below what it did. Decky Mango Limiter, LS Deck and Decky Smooth Frames all do
+this; one check is enough for all of them.
 
 By hand, in the desktop mode's terminal:
 
