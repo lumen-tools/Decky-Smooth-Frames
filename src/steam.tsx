@@ -246,78 +246,134 @@ function notifyPerf() {
   perfListeners.forEach((f) => f());
 }
 
-interface SteamSession {
-  appid: string;
-  client: Record<string, any>; // Steam's quick menu settings before the plugin changed them
-  wrote: Record<string, boolean | number>; // what the plugin set them to
-  perf: { profile: string; fpsLimitEnabled: boolean; hz: number; fpsLimit: number } | null; // performance profile before
-}
-let session: SteamSession | null = null;
+// The plugin changes Steam's performance settings only in the running game's own profile, never
+// in Steam's global one (owner's decision, 1.1.3). Steam's setters write to the profile Steam reports
+// as active, and right after a game starts that is still the global one: the game's own profile
+// takes a few seconds to load. Before, the plugin wrote then and changed the global profile, and
+// putting the global one back afterwards went wrong (values read too late, the wrong profile).
+// Now the plugin turns on the game's own profile ("Use per-game profile", as Steam's menu does) and
+// writes nothing until Steam reports that profile as active. Steam switches its quick menu settings
+// with the profile as well, so when the game ends Steam is back on its global profile, untouched.
+let session: { appid: string } | null = null;
 
-// Steam's settings before the plugin changed them are also kept in Steam's browser storage, so
-// they go back even when the game session ended without the plugin (the Deck crashed or ran out of
-// battery, Steam or the plugin restarted): on the next start the plugin finds them and puts them
-// back once no game it limits is running (or keeps them if that game still runs).
-const SESSION_KEY = "smooth-frames-steam-session";
+// Games whose own profile the plugin changed (kept in Steam's browser storage): when such a game
+// runs without the plugin, Steam's frame limit is turned back on in that profile.
+const TOUCHED_KEY = "smooth-frames-steam-touched";
 
-function saveSession() {
+function touchedGames(): string[] {
   try {
-    if (session) window.localStorage.setItem(SESSION_KEY, JSON.stringify(session));
-    else window.localStorage.removeItem(SESSION_KEY);
+    const v = JSON.parse(window.localStorage.getItem(TOUCHED_KEY) || "[]");
+    return Array.isArray(v) ? v.map(String) : [];
   } catch {
-    /* without storage only the crash case is not covered */
+    return [];
   }
 }
 
-function loadSession() {
-  if (session) return;
+function setTouched(appid: string, on: boolean) {
+  const games = new Set(touchedGames());
+  if (on === games.has(appid)) return;
+  if (on) games.add(appid);
+  else games.delete(appid);
   try {
-    const raw = window.localStorage.getItem(SESSION_KEY);
-    const s = raw ? JSON.parse(raw) : null;
-    if (s && typeof s.appid === "string" && s.client && s.wrote) {
-      session = { appid: s.appid, client: s.client, wrote: s.wrote, perf: s.perf ?? null };
-      log(`Steam settings of an earlier session found (game ${s.appid}): they go back if that game is not limited`);
+    window.localStorage.setItem(TOUCHED_KEY, JSON.stringify([...games]));
+  } catch {
+    /* without storage Steam's limit is not turned back on by itself */
+  }
+}
+
+// Steam's global profile (no game, or a game without its own profile; without a game Steam reports
+// itself, game 769) or the running game's own profile.
+const isGlobalProfile = (profile: string) => !profile || profile === "0" || profile === "769";
+const isOwnProfile = (s: PerfState | null) => !!s && !isGlobalProfile(s.profileGameId) && s.profileGameId === s.currentGameId;
+
+let profileAskedFor = "";
+let profileAskedAt = 0;
+
+// Turns on the running game's own profile, like the switch in Steam's menu. At most every 5 s.
+function askOwnProfile(appid: string) {
+  if (profileAskedFor === appid && Date.now() - profileAskedAt < 5000) return;
+  const first = profileAskedFor !== appid;
+  profileAskedFor = appid;
+  profileAskedAt = Date.now();
+  const store = perfStore();
+  try {
+    if (store) feedStore(store);
+    if (typeof store?.SetGameSpecificProfileEnabled === "function" && isRunningGame(storeGame(store).game, appid)) {
+      store.SetGameSpecificProfileEnabled(true);
+      log(`Game ${appid}: ${first ? "turning on" : "still waiting for"} its own Steam profile (Steam uses profile ${perfState?.profileGameId || "global"})`);
+      return;
     }
-  } catch {
-    /* nothing to put back */
+    // without the store's setter: the same message, with the running game's id
+    const req = store?.CreateSettingsUpdateRequest?.(perfState?.currentGameId);
+    const perApp = req?.settings_delta?.(true)?.per_app?.(true);
+    if (perApp && typeof perApp.set_is_game_perf_profile_enabled === "function") {
+      perApp.set_is_game_perf_profile_enabled(true);
+      perfApi()?.UpdateSettings?.(req.serializeBase64String());
+      log(`Game ${appid}: own Steam profile turned on by message`);
+    } else if (first) {
+      log(`Game ${appid}: Steam's switch for an own profile was not found; Steam is left as it is`);
+    }
+  } catch (e) {
+    log(`Turning on the game's own profile failed: ${e}`);
   }
 }
 
-// When the limited game ends (or the plugin stops setting Steam): Steam's settings go back to what
-// they were before, so a global profile is left as the user had it. A quick menu setting changed by
-// hand meanwhile stays.
+// The plugin no longer sets Steam for the game. Steam's global profile was never changed: nothing
+// to put back there.
 function restoreSteam() {
-  const s = session;
   session = null;
-  if (!s) return;
-  saveSession();
-  const back: string[] = [];
-  const c = clientSettings();
-  for (const [name, old] of Object.entries(s.client)) {
-    if (old === undefined || !c || c[name] !== s.wrote[name]) continue;
-    if (writeClientSetting(name, old)) back.push(`${name} ${old}`);
-  }
-  if (s.perf) {
-    try {
-      const store = perfStore();
-      const req = store?.CreateSettingsUpdateRequest?.(s.perf.profile);
-      const perApp = req?.settings_delta?.(true)?.per_app?.(true);
-      if (perApp) {
-        perApp.set_is_fps_limit_enabled(s.perf.fpsLimitEnabled);
-        if (s.perf.hz > 0) perApp.set_display_refresh_manual_hz(s.perf.hz);
-        if (s.perf.fpsLimit > 0) perApp.set_fps_limit(s.perf.fpsLimit);
-        perfApi()?.UpdateSettings?.(req.serializeBase64String());
-        back.push(`profile ${s.perf.profile}: limit ${s.perf.fpsLimitEnabled ? "on" : "off"} (value ${s.perf.fpsLimit}), ${s.perf.hz} Hz`);
-      }
-    } catch (e) {
-      log(`Putting Steam's profile back failed: ${e}`);
-    }
-  }
-  if (back.length) log(`Steam settings put back (game ${s.appid}): ${back.join(", ")}`);
 }
 
-function clearSteam() {
+// A game whose own profile the plugin changed runs without the plugin: Steam's own frame
+// limit is turned back on in that profile, at the screen's highest rate ("Disable Frame Limit" off,
+// highest refresh rate), as Steam has it by default. Only in the game's own profile.
+function steamDefaultsInGame(appid: string, external: boolean) {
+  if (!touchedGames().includes(appid) || external) return;
+  if (!perfState || !isRunningGame(perfState.currentGameId, appid)) perfState = stateFromStore() ?? perfState;
+  const s = perfState;
+  if (!s || !isRunningGame(s.currentGameId, appid) || !isOwnProfile(s)) return;
+  const max = s.hzMax;
+  if (max <= 0) return;
+  const store = perfStore();
+  if (!store || typeof store.SetFPSLimitEnabled !== "function") return;
+  feedStore(store);
+  const st = storeGame(store);
+  if (!isRunningGame(st.game, appid) || st.profile !== s.profileGameId) return;
+  const done: string[] = [];
+  const c = clientSettings();
+  if (c) {
+    const fit = (name: string, value: boolean | number) => {
+      if (c[name] !== undefined && c[name] !== value && writeClientSetting(name, value)) done.push(`${name} ${c[name]} -> ${value}`);
+    };
+    fit("gamescope_disable_framelimit", false);
+    fit("gamescope_app_target_framerate", max);
+    if (!s.vrr) fit("gamescope_display_refresh_rate", max);
+  }
+  try {
+    if (typeof store.SetFPSLimit === "function" && s.fpsLimit !== max) {
+      store.SetFPSLimit(false, max);
+      done.push(`frame limit ${s.fpsLimit} -> ${max}`);
+    }
+    if (!s.vrr && typeof store.SetDisplayRefreshRateManualHz === "function" && s.hz > 0 && s.hz !== max) {
+      store.SetDisplayRefreshRateManualHz(false, max);
+      done.push(`refresh rate ${s.hz} -> ${max} Hz`);
+    }
+    if (!s.fpsLimitEnabled) {
+      store.SetFPSLimitEnabled(true);
+      done.push("Steam's frame limit on");
+    }
+  } catch (e) {
+    log(`Steam's defaults in the game's profile failed: ${e}`);
+    return;
+  }
+  if (!s.vrr) enforceGamescope(max).catch(() => {});
+  setTouched(appid, false);
+  log(`Game ${appid} runs without the plugin: Steam's defaults in its own profile (${max} Hz): ${done.join(", ") || "already set"}`);
+}
+
+function clearSteam(appid = "", external = false) {
   restoreSteam();
+  if (appid) steamDefaultsInGame(appid, external);
   lastApplied = "";
   if (steamNote || steamProblem) {
     steamNote = "";
@@ -365,7 +421,7 @@ export async function syncSteam() {
     log(`Game ${app.appid}: ${t.limit} FPS on screen (0: no frame generation running or no limit), auto ${t.auto}, external ${t.external}`);
   }
   if (!perfState) perfState = stateFromStore();
-  if (!t.auto || (t.external && !perfState?.vrr) || t.limit <= 0) return clearSteam();
+  if (!t.auto || (t.external && !perfState?.vrr) || t.limit <= 0) return clearSteam(app.appid, t.external);
   // while the slider moves, wait until the frame rate stays the same for 1.5 s
   if (t.limit !== pendingLimit) {
     pendingLimit = t.limit;
@@ -381,19 +437,11 @@ export async function syncSteam() {
   const rates = lo > 0 && hi >= lo ? Array.from({ length: hi - lo + 1 }, (_, i) => lo + i) : fallbackRates;
   // with VRR the screen follows the frame rate: no refresh rate to set
   const hz = perfState?.vrr ? 0 : fittingRefresh(t.limit, rates);
-  // A game started (or another one): Steam's settings of the last one go back first.
+  // A game started (or another one)
   if (session && session.appid !== app.appid) restoreSteam();
-  session ??= { appid: app.appid, client: {}, wrote: {}, perf: null };
-  // Steam's quick menu settings and gamescope (what really reaches the screen): checked on every
-  // round (every 2 s while a game is limited), set only where they differ
-  {
-    const changed = fitClientSettings(hz);
-    if (changed.length) log(`Steam's quick menu settings: ${changed.join(", ")}`);
-    enforceGamescope(hz).catch(() => {});
-  }
-  // the profile Steam uses now: the game's own one, else the global one (Steam's menu does the same)
+  session ??= { appid: app.appid };
   // Steam's state must be the running game's (right after a start it can still be Steam's own,
-  // game 769); else the change would land in the wrong profile. Steam reports it within seconds.
+  // game 769). Steam reports it within seconds.
   if (!perfState || !isRunningGame(perfState.currentGameId, app.appid)) {
     const fresh = stateFromStore(); // Steam's own copy, in case its last report was missed
     if (fresh) perfState = fresh;
@@ -405,7 +453,23 @@ export async function syncSteam() {
     }
     return;
   }
-  const profile = perfState.profileGameId && perfState.profileGameId !== "0" ? perfState.profileGameId : perfState.currentGameId;
+  // Only the game's own profile is changed, never Steam's global one: until Steam reports the game's
+  // own profile as active (it loads a few seconds after the start), the plugin turns it on and
+  // writes nothing.
+  if (!isOwnProfile(perfState)) {
+    askOwnProfile(app.appid);
+    lastApplied = "";
+    return;
+  }
+  setTouched(app.appid, true);
+  // Steam's quick menu settings (Steam switches them with the profile) and gamescope (what really
+  // reaches the screen): checked on every round, set only where they differ
+  {
+    const changed = fitClientSettings(hz);
+    if (changed.length) log(`Steam's quick menu settings (profile of game ${app.appid}): ${changed.join(", ")}`);
+    enforceGamescope(hz).catch(() => {});
+  }
+  const profile = perfState.profileGameId;
   const key = `${app.appid}|${profile}|${t.limit}|${hz}`;
   // Sent once per game, profile, limit and refresh rate, and again whenever Steam's frame limit is
   // turned on or the refresh rate changed in Steam (at most every 5 s, in case Steam refuses).
@@ -420,7 +484,7 @@ export async function syncSteam() {
   lastSent = Date.now();
   log(`State: ${perfState ? JSON.stringify(perfState) : "none yet"} -> profile ${profile}, ${t.limit} FPS, ${hz} Hz`);
   // Like Steam's own Performance menu: through its store's setters. They pick the profile Steam
-  // uses (per game or global) and make Steam apply the change (the screen switches modes), which a
+  // uses (here always the game's own one) and make Steam apply the change (the screen switches modes), which a
   // settings message alone did not (Steam reported it, but the screen and the menu stayed). The
   // store must know the running game first: it is fed Steam's latest report.
   const store = perfStore();
@@ -428,12 +492,8 @@ export async function syncSteam() {
     feedStore(store);
     const st = storeGame(store);
     log(`Store knows game ${st.game} profile ${st.profile}`);
-    if (isRunningGame(st.game, app.appid)) {
-      // the profile the store's setters write to (Steam's active one: the game's or the global one)
-      if (session && !session.perf) {
-        session.perf = { profile: st.profile || profile, fpsLimitEnabled: perfState.fpsLimitEnabled, hz: perfState.hz, fpsLimit: perfState.fpsLimit };
-        saveSession();
-      }
+    // the store's setters write to the profile the store knows as active: it must be the game's own
+    if (isRunningGame(st.game, app.appid) && st.profile === profile) {
       try {
         // exactly as Steam's menu: one change per message; the refresh rate setter takes
         // (external display?, Hz), and the plugin only sets the Deck's own screen
@@ -531,13 +591,7 @@ function fitClientSettings(hz: number): string[] {
   if (!c) return [];
   const done: string[] = [];
   const write = (name: string, value: boolean | number): boolean => {
-    if (session && !(name in session.client)) session.client[name] = c[name];
-    if (!writeClientSetting(name, value)) return false;
-    if (session) {
-      session.wrote[name] = value;
-      saveSession();
-    }
-    return true;
+    return writeClientSetting(name, value);
   };
   if (c.gamescope_disable_framelimit !== true && write("gamescope_disable_framelimit", true))
     done.push("Disable Frame Limit on");
@@ -572,7 +626,11 @@ function feedStore(store: any) {
 }
 
 export function startSteamSync(rates: number[]) {
-  loadSession();
+  try {
+    window.localStorage.removeItem("smooth-frames-steam-session"); // up to now: values to put back
+  } catch {
+    /* nothing */
+  }
   fallbackRates = rates;
   perfStore(); // let Steam create its store now, so it follows Steam's reports from the start
   const api = perfApi();
