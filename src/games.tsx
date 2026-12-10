@@ -42,21 +42,45 @@ function lastPlayed(appid: string): number {
   }
 }
 
+const SHORTCUT_APP_TYPE = 1073741824; // Steam's app type of a non-Steam game (shortcut)
+
+// Non-Steam games (Steam's shortcuts, e.g. emulators or ROMs added by RetroDECK or Steam ROM Manager)
+// from two sources, so the list does not depend on one of them: Steam's shortcut list and the apps
+// in Steam's library (its app store and collections). Neither is documented by Valve.
 async function nonSteamGames(): Promise<{ appid: string; name: string }[]> {
+  const out = new Map<string, string>();
+  const add = (appid: unknown, name: unknown) => {
+    const id = Number(appid);
+    if (!Number.isFinite(id) || id === 0 || typeof name !== "string" || !name) return;
+    out.set(String(id >>> 0), name);
+  };
   const apps = (window as any).SteamClient?.Apps;
-  if (typeof apps?.GetAllShortcuts !== "function") return [];
-  try {
-    const list = await apps.GetAllShortcuts();
-    if (!Array.isArray(list)) return [];
-    return list.flatMap((s: any) => {
-      const appid = Number(s?.appid);
-      const name = s?.data?.strAppName;
-      if (!Number.isInteger(appid) || appid === 0 || typeof name !== "string" || !name) return [];
-      return [{ appid: String(appid >>> 0), name }];
-    });
-  } catch {
-    return [];
+  if (typeof apps?.GetAllShortcuts === "function") {
+    try {
+      // Steam has been seen not to answer: at most 3 s
+      const list = await Promise.race([apps.GetAllShortcuts(), new Promise((r) => setTimeout(() => r(null), 3000))]);
+      if (Array.isArray(list)) for (const s of list) add(s?.appid, s?.data?.strAppName ?? s?.strAppName ?? s?.display_name);
+    } catch {
+      /* the library below */
+    }
   }
+  const w = window as any;
+  const sources = [
+    () => w.collectionStore?.deckDesktopApps?.allApps,
+    () => w.collectionStore?.allAppsCollection?.allApps,
+    () => w.appStore?.allApps,
+  ];
+  for (const source of sources) {
+    try {
+      const list = source();
+      const items: any[] = Array.isArray(list) ? list : list && typeof list.values === "function" ? [...list.values()] : [];
+      for (const o of items)
+        if (Number(o?.app_type) === SHORTCUT_APP_TYPE) add(o.appid, o.display_name ?? o.strDisplayName);
+    } catch {
+      /* the next source */
+    }
+  }
+  return [...out].map(([appid, name]) => ({ appid, name }));
 }
 
 // Steam and non-Steam games, the most recently played first, then by name.
