@@ -234,7 +234,7 @@ export function GamesPage(props: GamesPageProps) {
                 problem[g.appid] ? (
                   <span style={{ color: "#d6a01d" }}>{problem[g.appid]}</span>
                 ) : on.has(g.appid) ? (
-                  `On: ${props.plugin} is active from this game's next start.`
+                  "On from the next start."
                 ) : g.shortcut ? (
                   "Non-Steam game"
                 ) : undefined

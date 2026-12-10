@@ -23,6 +23,7 @@ import {
   useSteamNote,
 } from "./steam";
 import { GamesPage, ListedGame, OpenGamesButton } from "./games";
+import { MangoFlatpakSection } from "./flatpak";
 
 // ---------------------------------------------------------------------------------------------
 // backend
@@ -900,7 +901,7 @@ function GamesView({ onBack }: { onBack: () => void }) {
       installed={() => installedGames()}
       enabledGames={async () => (await listGames()).filter((g) => g.enabled).map((g) => g.appid)}
       setGame={setGameFromList}
-      note="Turn Smooth Frames on for a game before you start it: it is then active from the first start, without a restart. The settings appear as usual once the game runs. You can still turn it on in a running game, then restart the game once."
+      note="Turned on before it starts, a game uses Smooth Frames from its first start. Settings appear once it runs."
     />
   );
 }
@@ -1178,6 +1179,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
         onOpen={openGames}
         description={`Turn Smooth Frames on for a game before it starts: no restart needed. On in ${enabledCount} game${enabledCount === 1 ? "" : "s"}.`}
       />
+      <MangoFlatpakSection plugin="Decky Smooth Frames" />
 
         <PanelSection>
           <PanelSectionRow>

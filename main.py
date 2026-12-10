@@ -335,6 +335,176 @@ def installed_games():
     return sorted(games.values(), key=lambda g: g["name"].lower())
 # --- lumen-tools installed games (end) ---
 
+# --- lumen-tools mangohud flatpak (begin) ---
+# MangoHud for Flatpak apps (e.g. RetroDECK, Heroic). The system's Vulkan layers do not reach into a
+# Flatpak: there MangoHud comes from Flathub's extension org.freedesktop.Platform.VulkanLayer.MangoHud,
+# one per runtime version (24.08, 25.08 ...), and Flatpak does not install it with the apps. Kept up
+# to date automatically (a switch in the panel, shared by all lumen-tools plugins): for every runtime
+# version the installed Flatpaks use (the versions of their graphics drivers,
+# org.freedesktop.Platform.GL.default, "-extra" variants included) MangoHud is installed or updated;
+# MangoHud versions no Flatpak uses any more are removed. Nothing else is touched.
+# Same block in all lumen-tools Decky plugins (Mango Limiter, LS Deck, Smooth Frames).
+import fcntl as _fp_fcntl
+
+FLATPAK_MANGOHUD = "org.freedesktop.Platform.VulkanLayer.MangoHud"
+FLATPAK_STATE_FILE = os.path.join(SHARED_DIR, "mangohud-flatpak.json")
+FLATPAK_LOCK_FILE = os.path.join(SHARED_DIR, "mangohud-flatpak.lock")
+FLATPAK_RECENT = 30 * 60  # seconds: another plugin's automatic check this recent is not repeated
+
+
+def _flatpak_exe():
+    return shutil.which("flatpak") or ("/usr/bin/flatpak" if os.path.exists("/usr/bin/flatpak") else None)
+
+
+def _flatpak(*args, timeout=900):
+    """(exit code, output) of a flatpak command. Decky's own libraries are kept out of it."""
+    env = dict(os.environ, LC_ALL="C", LANG="C", LD_LIBRARY_PATH="")
+    try:
+        r = subprocess.run([_flatpak_exe(), *args], capture_output=True, text=True, timeout=timeout, env=env)
+        return r.returncode, (r.stdout + "\n" + r.stderr).strip()
+    except (OSError, subprocess.TimeoutExpired) as err:
+        return -1, str(err)
+
+
+def flatpak_mangohud_load():
+    try:
+        with open(FLATPAK_STATE_FILE, encoding="utf-8") as fh:
+            data = _json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _flatpak_mangohud_save(data):
+    os.makedirs(SHARED_DIR, exist_ok=True)
+    tmp = FLATPAK_STATE_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        _json.dump(data, fh)
+    _shared_own(os.path.dirname(SHARED_DIR), SHARED_DIR, tmp)
+    os.replace(tmp, FLATPAK_STATE_FILE)
+
+
+def flatpak_mangohud_state():
+    """{"on", "time", "state", "text"}: the switch (on unless turned off) and the last result."""
+    data = flatpak_mangohud_load()
+    return {"on": data.get("on", True) is not False, "time": int(data.get("time") or 0),
+            "state": str(data.get("state") or ""), "text": str(data.get("text") or "")}
+
+
+def _offline(out):
+    low = out.lower()
+    return any(w in low for w in ("resolve", "connect", "network", "timed out", "timeout", "unable to load summary",
+                                  "could not load summary", "temporary failure"))
+
+
+def _flatpak_commit(ref):
+    rc, out = _flatpak("info", "--show-commit", ref, timeout=60)
+    return out.strip() if rc == 0 else ""
+
+
+def _flatpak_mangohud_run():
+    """Installs, updates and removes MangoHud for Flatpak apps. {"state", "text"} for the panel."""
+    if not _flatpak_exe():
+        return {"state": "ok", "text": "Flatpak is not installed on this device: nothing to do."}
+    rc, out = _flatpak("list", "--runtime", "--columns=application,branch", timeout=120)
+    if rc != 0:
+        return {"state": "error", "text": f"Flatpak could not list what is installed: {out.splitlines()[-1] if out else rc}"}
+    need, have = set(), set()
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        if parts[0] == "org.freedesktop.Platform.GL.default":
+            need.add(re.sub(r"-?extra$", "", parts[1]))
+        elif parts[0] == FLATPAK_MANGOHUD:
+            have.add(parts[1])
+    need.discard("")
+    if not need and not have:
+        return {"state": "ok", "text": "No Flatpak app here needs MangoHud: nothing had to be done."}
+    installed, updated, current, none, removed, failed = [], [], [], [], [], []
+    offline = False
+    for v in sorted(need):
+        ref = f"{FLATPAK_MANGOHUD}//{v}"
+        rc, out = _flatpak("remote-info", "flathub", ref, timeout=120)
+        if rc != 0:
+            if _offline(out):
+                offline = True
+            else:
+                none.append(v)  # Flathub has no MangoHud for this runtime version
+            continue
+        before = _flatpak_commit(ref) if v in have else ""
+        rc, out = _flatpak("install", "-y", "--noninteractive", "--or-update", "flathub", ref)
+        if rc != 0:
+            if _offline(out):
+                offline = True
+            else:
+                failed.append(f"{v} ({out.splitlines()[-1] if out else rc})")
+            continue
+        if v not in have:
+            installed.append(v)
+        elif _flatpak_commit(ref) != before:
+            updated.append(v)
+        else:
+            current.append(v)
+    for v in sorted(have - need):
+        rc, out = _flatpak("uninstall", "-y", "--noninteractive", f"{FLATPAK_MANGOHUD}//{v}")
+        if rc == 0:
+            removed.append(v)
+        else:
+            failed.append(f"removing {v} ({out.splitlines()[-1] if out else rc})")
+    parts = []
+    if installed:
+        parts.append("Installed MangoHud " + ", ".join(installed) + ".")
+    if updated:
+        parts.append("Updated MangoHud " + ", ".join(updated) + ".")
+    if removed:
+        parts.append("Removed MangoHud " + ", ".join(removed) + " (no Flatpak app uses it any more).")
+    if current and not (installed or updated or removed):
+        parts.append("All versions fit: MangoHud " + ", ".join(current) + " is installed and up to date. Nothing had to be done.")
+    elif current:
+        parts.append("Already up to date: " + ", ".join(current) + ".")
+    if none:
+        parts.append("Flathub has no MangoHud for " + ", ".join(none) + " (skipped).")
+    if offline:
+        parts.append("Flathub could not be reached: try again later.")
+    if failed:
+        parts.append("Could not change: " + "; ".join(failed) + ". Flatpak may need permission: see the README.")
+    state = "error" if failed else "offline" if offline else "changed" if (installed or updated or removed) else "ok"
+    return {"state": state, "text": " ".join(parts) or "Nothing had to be done."}
+
+
+def flatpak_mangohud_check(force=False):
+    """Runs the check once at a time across all lumen-tools plugins. Not forced: skipped (the last
+    result is returned) when it is turned off or another plugin checked within FLATPAK_RECENT."""
+    os.makedirs(SHARED_DIR, exist_ok=True)
+    with open(FLATPAK_LOCK_FILE, "a", encoding="utf-8") as lock:
+        _shared_own(FLATPAK_LOCK_FILE)
+        _fp_fcntl.flock(lock, _fp_fcntl.LOCK_EX)
+        try:
+            data = flatpak_mangohud_load()
+            on = data.get("on", True) is not False
+            if not force and (not on or time.time() - float(data.get("time") or 0) < FLATPAK_RECENT):
+                return flatpak_mangohud_state()
+            result = _flatpak_mangohud_run()
+            _flatpak_mangohud_save({**data, "on": on, "time": int(time.time()), **result})
+            return flatpak_mangohud_state()
+        finally:
+            _fp_fcntl.flock(lock, _fp_fcntl.LOCK_UN)
+
+
+def flatpak_mangohud_set(on):
+    """The switch. On: checks at once and returns the result. Off: says what that means."""
+    data = flatpak_mangohud_load()
+    data["on"] = bool(on)
+    if not on:
+        data.update(state="off", text="Off: MangoHud for Flatpak apps (e.g. RetroDECK) is no longer kept up to date. "
+                                      "Versions already installed stay.")
+        _flatpak_mangohud_save(data)
+        return flatpak_mangohud_state()
+    _flatpak_mangohud_save(data)
+    return flatpak_mangohud_check(force=True)
+# --- lumen-tools mangohud flatpak (end) ---
+
 LAYER_VERSION = "1.3.1"
 LAYER_NAME = "VK_LAYER_DECKY_SMOOTH_FRAMES"
 LAYER_ENABLE_VAR = "SMOOTH_FRAMES_ENABLE"
@@ -1395,6 +1565,7 @@ class Plugin:
     store: Store
 
     async def _main(self):
+        asyncio.get_running_loop().create_task(self._mangohud_flatpak_auto())
         self.store = Store()
         self.store.load()
         self._lock = asyncio.Lock()
@@ -1439,6 +1610,24 @@ class Plugin:
             remove_layer()
         except Exception as err:  # noqa: BLE001
             decky.logger.error(f"uninstall cleanup failed: {err}")
+
+    # --- MangoHud for Flatpak apps (lumen-tools mangohud flatpak block)
+    async def _mangohud_flatpak_auto(self):
+        """Once after the plugin starts (when the network is likely up): the automatic check."""
+        await asyncio.sleep(90)
+        try:
+            r = await asyncio.get_running_loop().run_in_executor(None, flatpak_mangohud_check)
+            decky.logger.info("MangoHud for Flatpak apps: %s", r.get("text"))
+        except Exception as err:  # noqa: BLE001
+            decky.logger.error(f"MangoHud for Flatpak apps: {err}")
+
+    async def mangohud_flatpak_state(self) -> dict:
+        return flatpak_mangohud_state()
+
+    async def set_mangohud_flatpak(self, on: bool) -> dict:
+        r = await asyncio.get_running_loop().run_in_executor(None, flatpak_mangohud_set, bool(on))
+        decky.logger.info("MangoHud for Flatpak apps (switch %s): %s", "on" if on else "off", r.get("text"))
+        return r
 
     async def _run(self, fn, *args):
         return await asyncio.get_running_loop().run_in_executor(None, fn, *args)
