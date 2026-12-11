@@ -342,7 +342,8 @@ def installed_games():
 # to date automatically when the plugin starts ("Check now" in the panel runs it at once): for every runtime
 # version the installed Flatpaks use (the versions of their graphics drivers,
 # org.freedesktop.Platform.GL.default, "-extra" variants included) MangoHud is installed or updated;
-# MangoHud versions no Flatpak uses any more are removed. Nothing else is touched.
+# MangoHud versions no Flatpak uses any more are removed. Without any Flatpak app needing it, the newest
+# version on Flathub is kept installed and all others are removed. Nothing else is touched.
 # Same block in all lumen-tools Decky plugins (Mango Limiter, LS Deck, Smooth Frames).
 import fcntl as _fp_fcntl
 
@@ -418,8 +419,19 @@ def _flatpak_mangohud_run():
         elif parts[0] == FLATPAK_MANGOHUD:
             have.add(parts[1])
     need.discard("")
-    if not need and not have:
-        return {"state": "ok", "text": "No Flatpak app here needs MangoHud: nothing had to be done."}
+    newest_only = False
+    if not need:
+        # No Flatpak app needs MangoHud right now: the newest version on Flathub is kept installed
+        # (ready for a Flatpak app installed later, also after this plugin is removed), all others go.
+        rc, out = _flatpak("remote-ls", "flathub", "--runtime", "--columns=application,branch", timeout=300)
+        if rc != 0:
+            return {"state": "offline" if _offline(out) else "error",
+                    "text": "Flathub could not be reached: nothing changed. Try again later."}
+        branches = [p[1] for p in (line.split() for line in out.splitlines()) if len(p) >= 2 and p[0] == FLATPAK_MANGOHUD]
+        if not branches:
+            return {"state": "error", "text": "Flathub lists no MangoHud for Flatpak apps: nothing changed."}
+        need = {max(branches, key=lambda b: [int(x) if x.isdigit() else 0 for x in re.split(r"[.-]", b)])}
+        newest_only = True
     installed, updated, current, none, removed, failed = [], [], [], [], [], []
     offline = False
     for v in sorted(need):
@@ -458,6 +470,8 @@ def _flatpak_mangohud_run():
         parts.append("Updated MangoHud " + ", ".join(updated) + ".")
     if removed:
         parts.append("Removed MangoHud " + ", ".join(removed) + " (no Flatpak app uses it any more).")
+    if newest_only:
+        parts.insert(0, "No Flatpak app needs MangoHud right now: the newest version is kept ready for later.")
     if current and not (installed or updated or removed):
         parts.append("All versions fit: MangoHud " + ", ".join(current) + " is installed and up to date. Nothing had to be done.")
     elif current:
