@@ -51,8 +51,8 @@ interface LayerStatus {
   version: string | null;
   wrapper: string;
   deck_model: "lcd" | "oled" | null;
-  // the built-in screen's refresh rates until Steam reports them: its last report, else the Deck's ([]: not known)
-  screen_rates?: number[];
+  // the display that shows the game, checked when the panel opens (rates: an external display's is the one it runs at)
+  display?: { external: boolean; rates: number[]; max_hz: number; builtin_rates: number[] };
   mangohud?: boolean; // MangoHud's Vulkan layer is installed: it holds the real frames
   error: string | null;
 }
@@ -1057,7 +1057,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
   const prof = game?.profile;
   // frames per second on screen: real × 2 with frame generation, real only in Compare
   const output = enabled && prof && prof.fg && prof.limit > 0 ? (game?.compare ? prof.limit : prof.limit * 2) : 0;
-  const rates = screenRates(status?.screen_rates ?? []);
+  const rates = screenRates(status?.display?.rates ?? [], !!status?.display?.external);
   // the game runs with Smooth Frames now: what the plugin set in Steam is shown
   const screenLive = !!live && !["no_session", "off", "error"].includes(live.state);
 
@@ -1226,7 +1226,7 @@ function Content() {
 export default definePlugin(() => {
   migrateLaunchOptions();
   getStatus()
-    .then((s) => startSteamSync(s.screen_rates ?? []))
+    .then((s) => startSteamSync(s.display?.builtin_rates ?? []))
     .catch(() => startSteamSync([]));
   return {
   name: "Decky Smooth Frames",

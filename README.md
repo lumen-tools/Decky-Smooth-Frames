@@ -1,6 +1,6 @@
 # Decky Smooth Frames
 
-Driver-style frame generation for the Steam Deck, in the spirit of AMD Fluid Motion Frames and
+Driver-style frame generation for SteamOS devices (Steam Deck, Legion Go S, Steam Machine …), in the spirit of AMD Fluid Motion Frames and
 NVIDIA Smooth Motion: one interpolated frame between every two real frames, paced in the middle.
 The interpolation itself is done by the open-source
 [afmf-linux](https://github.com/serialexperimentslainnnn/afmf-linux) Vulkan layer. The plugin ships
@@ -42,12 +42,13 @@ Resolution, renders the game smaller and scales it up before frame generation.
 - **afmf-linux's frame generation options, named after AFMF 2.1 in AMD Software** (collapsed
   under *Frame Generation Options*): Performance Mode (motion estimated at half or full
   resolution), Search Mode (how far motion is searched) and Fast Motion Response (repeat or blend
-  where motion is uncertain). On the Steam Deck, Performance Mode *Auto* resolves to
-  *Performance*, as AMD does for integrated graphics. Gamescope is detected automatically at
+  where motion is uncertain). On integrated graphics (Steam Deck and other handhelds), Performance Mode
+  *Auto* resolves to *Performance*, as AMD does. Gamescope is detected automatically at
   launch.
 - **Frame rate limit** for the game's real (base) frames, like Radeon Chill next to AFMF on
-  Windows: on the Steam Deck's screen (no VRR) half the refresh rate lets frame generation fill every refresh
-  (default 30 on the 60 Hz LCD, 45 on the 90 Hz OLED). Docked to a VRR monitor you can raise it or
+  Windows: half the refresh rate lets frame generation fill every refresh of the screen (default: half the
+  highest refresh rate of the display that shows the game, e.g. 30 on the 60 Hz Deck LCD, 45 on the 90 Hz
+  Deck OLED, 60 on a 120 Hz handheld or TV). Docked to a VRR monitor you can raise it or
   switch it off. On/off, the frame rate and the **Method**. With MangoHud installed (SteamOS has
   it), **MangoHud's limiter** holds the real frames: *Early* (smoothest frame times) or *Late*
   (lowest latency). The plugin loads MangoHud in front of frame generation (MangoHud joins as the
@@ -63,7 +64,7 @@ Resolution, renders the game smaller and scales it up before frame generation.
   default): Steam's own frame limit counts generated frames too and would fight the limit of the
   real frames. While frames are generated, the plugin turns on *Disable Frame Limit* in Steam
   (… → Performance) and sets the refresh rate that fits the frames on screen (e.g. 60 Hz for
-  30 → 60 FPS), on the built-in screen of the Deck or another SteamOS handheld. When the game ends,
+  30 → 60 FPS), on the built-in screen of the device. When the game ends,
   Steam's settings go back to what they were. The base FPS slider only offers frame rates that fit
   the screen, like Steam's own slider. With VRR on in Steam, only Steam's frame limit is turned off;
   external displays are left alone (a box names the rates that fit).
@@ -117,7 +118,7 @@ It depends on your screen:
 
 | Your screen | What to set |
 |---|---|
-| **No VRR** (Steam Deck) | Nothing else. The plugin sets the refresh rate that fits (e.g. 60 Hz for 30 → 60 FPS), and the sliders only offer frame rates that fit the screen. |
+| **No VRR** (e.g. Steam Deck) | Nothing else. The plugin sets the refresh rate that fits (e.g. 60 Hz for 30 → 60 FPS), and the sliders only offer frame rates that fit the screen. |
 | **VRR on** (e.g. ROG Ally, Legion Go, an external VRR monitor) | Turn on VRR in Steam (… → Performance). Any limit works; keep the frames on screen below the screen's highest refresh rate. |
 | **VRR off on purpose** (V-Sync instead) | As on the Deck: the frames on screen must fit the refresh rate exactly (e.g. 60 FPS at 120 Hz, 120 FPS at 240 Hz). On the built-in screen the plugin sets the refresh rate; on an external display set it yourself in Steam, the plugin shows which ones fit. |
 
