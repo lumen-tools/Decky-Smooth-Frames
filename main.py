@@ -563,7 +563,82 @@ def _deck_model():
 
 
 DECK_MODEL = _deck_model()
-IS_INTEGRATED_GPU = DECK_MODEL is not None
+# The Steam Deck's own refresh range (LCD 40-60 Hz, OLED 45-90 Hz): known before Steam reports.
+DECK_RATES = {"lcd": (40, 60), "oled": (45, 90)}.get(DECK_MODEL or "")
+
+# The built-in screen's refresh range as Steam reports it (the frontend passes it on through
+# set_screen_rates), kept in settings.json so it is known at the next start before Steam reports.
+# This makes the defaults fit any SteamOS handheld, not only the Deck (e.g. a 120 Hz screen).
+# 0/0: not known yet.
+SCREEN = {"min": 0, "max": 0}
+
+
+def screen_range():
+    """(lowest, highest) refresh rate of the built-in screen: what Steam reported, else the
+    Deck's own, else None (an unknown device before Steam has reported: nothing is guessed)."""
+    if SCREEN["max"] >= SCREEN["min"] > 0:
+        return SCREEN["min"], SCREEN["max"]
+    return DECK_RATES
+
+
+def screen_rates() -> list:
+    r = screen_range()
+    return list(range(r[0], r[1] + 1)) if r else []
+
+
+def screen_max_hz() -> int:
+    r = screen_range()
+    return r[1] if r else 0
+
+
+def clean_screen(raw) -> dict:
+    """A valid refresh range from settings.json or the frontend, else 0/0."""
+    try:
+        lo, hi = int(raw.get("min") or 0), int(raw.get("max") or 0)
+    except (AttributeError, TypeError, ValueError):
+        return {"min": 0, "max": 0}
+    return {"min": lo, "max": hi} if 10 <= lo <= hi <= 500 else {"min": 0, "max": 0}
+
+
+# PCI device ids of AMD's integrated graphics (APUs) in SteamOS handhelds and mini PCs: Raven,
+# Picasso, Renoir, Lucienne, Cezanne, Van Gogh (Deck LCD, Z2 A), Sephiroth (Deck OLED), Rembrandt
+# (Z2 Go), Mendocino, Raphael, Phoenix (Z1 Extreme, Z1), Hawk Point, Strix Point (Z2 Extreme),
+# Krackan Point, Strix Halo, Granite Ridge.
+AMD_APU_IDS = {
+    0x15DD, 0x15D8, 0x1636, 0x164C, 0x1638, 0x163F, 0x1435, 0x1681, 0x1506, 0x164E,
+    0x15BF, 0x15C8, 0x150E, 0x1114, 0x1586, 0x13C0,
+}
+
+
+def _is_integrated_gpu() -> bool:
+    """Whether games render on integrated graphics (an APU), as on every Steam Deck, Legion Go S,
+    ROG Ally or MSI Claw. A known AMD APU device id, else a single AMD or Intel GPU that drives the
+    built-in screen (eDP): on a handheld or laptop that is the integrated one."""
+    if DECK_MODEL is not None:
+        return True
+    drm = "/sys/class/drm"
+    try:
+        names = os.listdir(drm)
+    except OSError:
+        return False
+    gpus, own = [], []  # own: AMD or Intel, whose GPUs on a handheld are integrated
+    for card in (n for n in names if re.fullmatch(r"card\d+", n)):
+        try:
+            with open(os.path.join(drm, card, "device", "vendor"), "r") as fh:
+                vendor = int(fh.read().strip(), 16)
+            with open(os.path.join(drm, card, "device", "device"), "r") as fh:
+                device = int(fh.read().strip(), 16)
+        except (OSError, ValueError):
+            continue
+        gpus.append(card)
+        if vendor == 0x1002 and device in AMD_APU_IDS:
+            return True
+        if vendor in (0x1002, 0x8086):
+            own.append(card)
+    return len(gpus) == 1 and len(own) == 1 and any(n.startswith(own[0] + "-eDP") for n in names)
+
+
+IS_INTEGRATED_GPU = _is_integrated_gpu()
 
 # afmf-linux's three options (named after AFMF 2.1 in AMD Software), with AMD's defaults, plus the base
 # frame rate limit (the Radeon Chill counterpart). 0 = off.
@@ -574,8 +649,9 @@ DEFAULT_PROFILE = {
     "search_mode": "auto",        # Auto / Standard / High
     "performance_mode": "auto",   # Auto / Quality / Performance
     "fast_motion": "blend",       # Fast Motion Response: Repeat Frame / Blended Frame
-    # half the built-in refresh rate: 60 Hz LCD -> 30, 90 Hz OLED -> 45
-    "limit": {"lcd": 30, "oled": 45}.get(DECK_MODEL or "", 0),
+    # half the built-in refresh rate (60 Hz LCD Deck -> 30, 90 Hz OLED -> 45, 120 Hz -> 60), set by
+    # default_profile() from the screen's highest refresh rate; 0 while it is not known yet
+    "limit": 0,
     # how MangoHud's limiter, in front of frame generation, holds the real frames:
     # early = waits before a frame is shown (smoothest), late = after it (lowest latency)
     "limit_method": "early",
@@ -585,6 +661,15 @@ DEFAULT_PROFILE = {
     "scale_factor": 150,          # hundredths: 1.00-2.00 in 0.05 steps, shown like Lossless Scaling's factor
     "sharpness": 90,              # percent; 90 % = RCAS 0.2 stops, Gamescope's default
 }
+
+
+def default_profile() -> dict:
+    """DEFAULT_PROFILE with the limit for this screen: half its highest refresh rate, so frame
+    generation fills it (0 while the screen's refresh rates are not known)."""
+    p = copy.deepcopy(DEFAULT_PROFILE)
+    p["limit"] = screen_max_hz() // 2
+    return p
+
 
 CHOICES = {
     "performance_mode": ("auto", "performance", "quality"),
@@ -625,7 +710,7 @@ def _atomic_write(path: str, data: bytes, mode: int = 0o644):
 
 def sanitize_profile(raw) -> dict:
     """Whitelist every key and value: these end up in a file the wrapper exports into games."""
-    out = copy.deepcopy(DEFAULT_PROFILE)
+    out = default_profile()
     if not isinstance(raw, dict):
         return out
     if "limit" not in raw and "limit_internal" in raw:  # settings from 0.3.0
@@ -943,6 +1028,10 @@ class Store:
         except Exception as err:  # noqa: BLE001
             decky.logger.error(f"settings.json unreadable, using defaults: {err}")
             return
+        # the built-in screen's refresh range as Steam last reported it (see SCREEN), first: the
+        # profiles' defaults depend on it
+        self.data["screen"] = clean_screen(raw.get("screen"))
+        SCREEN.update(self.data["screen"])
         # up to 0.3.1 games without their own settings followed a global profile: freeze it into them
         old_default = raw.get("default")
         games = {}
@@ -973,7 +1062,7 @@ class Store:
 
     def effective_profile(self, appid: str) -> dict:
         g = self.data["games"].get(appid)
-        return g["profile"] if g else copy.deepcopy(DEFAULT_PROFILE)
+        return g["profile"] if g else default_profile()
 
     def write_env_files(self):
         os.makedirs(ENV_DIR, exist_ok=True)
@@ -1176,6 +1265,7 @@ def layer_status() -> dict:
         "version": LAYER_VERSION if installed else None,
         "wrapper": WRAPPER_PATH,
         "deck_model": DECK_MODEL,
+        "screen_rates": screen_rates(),  # [] while not known: nothing is guessed
         "mangohud": mangohud_layer() is not None,
     }
 
@@ -1707,7 +1797,7 @@ class Plugin:
     async def set_game_enabled(self, appid, name: str, enabled: bool) -> dict:
         appid = valid_appid(appid)
         g = self.store.data["games"].setdefault(
-            appid, {"name": "", "enabled": False, "profile": copy.deepcopy(DEFAULT_PROFILE), "changed": 0.0}
+            appid, {"name": "", "enabled": False, "profile": default_profile(), "changed": 0.0}
         )
         g["name"] = str(name or g["name"])[:200]
         g["enabled"] = bool(enabled)
@@ -1736,7 +1826,7 @@ class Plugin:
     async def reset_game_profile(self, appid) -> dict:
         # the Frame Generation options' reset: the switch and scaling keep their settings
         appid = valid_appid(appid)
-        fresh = copy.deepcopy(DEFAULT_PROFILE)
+        fresh = default_profile()
         cur = self.store.effective_profile(appid)
         for key in ("fg", "scaling", "scale_mode", "scale_factor", "sharpness"):
             fresh[key] = cur[key]
@@ -1765,6 +1855,20 @@ class Plugin:
     async def log(self, message: str) -> None:
         """A line from the frontend in the plugin's log."""
         decky.logger.info("frontend: %s", str(message)[:2000])
+
+    async def set_screen_rates(self, lo: int, hi: int) -> bool:
+        """The built-in screen's refresh range as Steam reports it (frontend). Kept for the defaults
+        of games turned on later. Not taken while an external display is connected (Steam may then
+        report that display's). True: known now (also unchanged), False: not taken."""
+        new = clean_screen({"min": lo, "max": hi})
+        if not new["max"] or await self._run(external_display):
+            return False
+        if new != self.store.data.get("screen"):
+            self.store.data["screen"] = new
+            SCREEN.update(new)
+            await self._run(self.store.save)
+            decky.logger.info("built-in screen: %s-%s Hz (from Steam)", new["min"], new["max"])
+        return True
 
     async def get_steam_auto(self) -> bool:
         return self.store.data.get("steam_auto", True)
