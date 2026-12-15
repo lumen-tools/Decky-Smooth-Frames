@@ -1,6 +1,6 @@
 {
   "name": "decky-smooth-frames",
-  "version": "1.6.2",
+  "version": "1.6.3",
   "description": "Driver-style frame generation for SteamOS devices (afmf-linux) with optional FSR 1 scaling: per-game toggle, live status, base frame rate limiter.",
   "type": "module",
   "scripts": {
