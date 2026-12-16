@@ -72,9 +72,9 @@ Resolution, renders the game smaller and scales it up before frame generation.
   files in the game's folder): a yellow box under the toggle, and a message when you turn such a
   game on in the list. Nothing is blocked: Smooth Frames runs in them at your own risk, as an
   anti-cheat could take frame generation for a cheat, above all in online games.
-- **Works with the other lumen-tools plugins**: LS Deck and DeckGlass tell each other what they do
-  in which game (`~/.local/share/lumen-tools/deck`). Smooth Frames and LS Deck are never on in the
-  same game; with a DeckGlass shader in the game, both plugins point out that the shader also runs
+- **Works with the other lumen-tools plugins**: Decky LS and Decky Glass tell each other what they do
+  in which game (`~/.local/share/lumen-tools/deck`). Smooth Frames and Decky LS are never on in the
+  same game; with a Decky Glass shader in the game, both plugins point out that the shader also runs
   on the generated frames.
 - **Frame generation and scaling, each on its own**: under the *Smooth Frames* toggle,
   *Frame Generation* and *Scaling* switch independently: frame generation only, scaling only, or
@@ -175,7 +175,7 @@ version per Flatpak runtime (24.08, 25.08, …), and Flatpak does not install it
 of it automatically: when it starts, it installs or updates MangoHud for every runtime version your Flatpak apps use and
 removes versions nothing uses any more. If no Flatpak app needs MangoHud, the newest version stays installed
 for apps installed later and the others are removed. All of this happens in your own Flatpak installation (`--user`), which the plugin may change without a password; Flatpak apps installed system-wide use it too. MangoHud versions installed system-wide are left as they are. Nothing else is touched. **Check now** (in the panel, under *MangoHud for Flatpak
-apps*) does the same at once and shows below what it did. Decky Mango Limiter, LS Deck and Decky Smooth Frames all do
+apps*) does the same at once and shows below what it did. Decky Mango Limiter, Decky LS and Decky Smooth Frames all do
 this; one check is enough for all of them.
 
 By hand, in the desktop mode's terminal:

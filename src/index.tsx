@@ -109,7 +109,7 @@ interface Live {
   mangohud?: boolean; // this session's real frames are held by MangoHud
   restart_needed?: boolean;
   anti_cheat?: boolean; // the game's folder holds anti-cheat files
-  shader?: string; // DeckGlass' shader in this game
+  shader?: string; // Decky Glass' shader in this game
   scaling?: {
     active: boolean;
     pending?: boolean;
@@ -248,7 +248,7 @@ function stripWrapper(opts: string, wrapper: string): string {
 
 // Other tools that put frame generation or a MAKO layer into a game: only one per game.
 const OTHER_TOOLS: { match: string; name: string }[] = [
-  { match: "ls-deck-run", name: "LS Deck" },
+  { match: "ls-deck-run", name: "Decky LS" },
   { match: "mako-run", name: "MAKO" },
   { match: "mako-launch", name: "MAKO" },
   { match: "lsfg-vk", name: "lsfg-vk" },
@@ -292,7 +292,7 @@ async function applyLaunchOptions(appid: string, wrapper: string, enable: boolea
 // ---------------------------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------------------------
-// The Deck's refresh rates and anti-cheat (same code in Decky Smooth Frames and LS Deck). Steam's
+// The Deck's refresh rates and anti-cheat (same code in Decky Smooth Frames and Decky LS). Steam's
 // frame limit and refresh rate are set in steam.tsx. Games with anti-cheat get a notice, nothing
 // is blocked.
 // ---------------------------------------------------------------------------------------------
@@ -1131,7 +1131,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
         {app && enabled && prof?.fg && !!live?.shader && (
           <PanelSectionRow>
             <div style={{ fontSize: "12px", color: TONE_COLOR.yellow }}>
-              DeckGlass also shows a shader in this game ({live.shader}). Both work together, but the shader then runs on every
+              Decky Glass also shows a shader in this game ({live.shader}). Both work together, but the shader then runs on every
               generated frame too and costs extra GPU time. If the game stutters, turn one of them off.
             </div>
           </PanelSectionRow>

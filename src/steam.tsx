@@ -1,6 +1,6 @@
 // Steam's frame limit and refresh rate while frames are generated: taken over 1:1 from Decky Mango
 // Limiter 1.0.3 (same author, confirmed on the Deck), with the refresh rate fitted to the frames on
-// screen instead of the limit. Same file in Decky Smooth Frames and LS Deck.
+// screen instead of the limit. Same file in Decky Smooth Frames and Decky LS.
 import { Router, findModuleExport } from "@decky/ui";
 import { callable } from "@decky/api";
 import { useEffect, useState } from "react";

@@ -35,10 +35,10 @@ import time
 import decky
 
 # --- lumen-tools shared status (begin) ---
-# The Decky plugins by lumen-tools (Steadyframe Limiter, Decky Mango Limiter, Decky Smooth Frames,
-# LS Deck, DeckGlass) tell each other what they do in which game, so that nothing runs twice.
+# The Decky plugins by lumen-tools (Decky Mango Limiter, Decky Smooth Frames,
+# Decky LS, Decky Glass) tell each other what they do in which game, so that nothing runs twice.
 # Every plugin writes ~/.local/share/lumen-tools/deck/<plugin>.json and reads the files of the others:
-#   {"plugin": "ls-deck", "name": "LS Deck", "time": <seconds since 1970>,
+#   {"plugin": "ls-deck", "name": "Decky LS", "time": <seconds since 1970>,
 #    "games": {"<appid>": {"frame_generation": true, "limit": 30, "output": 60, "scaling": false}}, ...}
 # "limit": the plugin holds this game's real frames at that rate (0: it does not limit them);
 # "output": frames per second on screen. A file older than SHARED_MAX_AGE seconds belongs to a
@@ -348,7 +348,7 @@ def installed_games():
 # a system-wide installation needs one (in Game Mode nobody can give it: "Deploy not allowed for user").
 # Flatpak apps installed system-wide (RetroDECK ...) load extensions from the user's installation too.
 # MangoHud versions installed system-wide are left as they are. Nothing else is touched.
-# Same block in all lumen-tools Decky plugins (Mango Limiter, LS Deck, Smooth Frames).
+# Same block in all lumen-tools Decky plugins (Mango Limiter, Decky LS, Smooth Frames).
 import fcntl as _fp_fcntl
 
 FLATPAK_MANGOHUD = "org.freedesktop.Platform.VulkanLayer.MangoHud"
@@ -594,7 +594,7 @@ DECK_MODEL = _deck_model()
 DECK_RATES = {"lcd": (40, 60), "oled": (45, 90)}.get(DECK_MODEL or "")
 
 # ---------------------------------------------------------------------------------------------
-# lumen-tools display (same block in LS Deck, Smooth Frames and Mango Limiter)
+# lumen-tools display (same block in Decky LS, Smooth Frames and Mango Limiter)
 # The display that shows the game is checked whenever it matters (nothing is learned or stored),
 # on any SteamOS device: a handheld's built-in screen, a dock, a TV or a Steam Machine.
 #   built-in screen: the refresh rates from its EDID (the Deck: its known range)
@@ -2090,7 +2090,7 @@ class Plugin:
                 st["restart_needed"] = True
             st["anti_cheat"] = await self._run(has_anti_cheat, appid)
             st["external"] = await self._run(external_display)
-            # DeckGlass' shader in this game (it also runs on every generated frame)
+            # Decky Glass' shader in this game (it also runs on every generated frame)
             st["shader"] = next((g.get("shader") for g in await self._run(shared_game, "smooth-frames", appid)
                                  if g.get("plugin") == "deckglass" and g.get("shader")), "")
             return st
