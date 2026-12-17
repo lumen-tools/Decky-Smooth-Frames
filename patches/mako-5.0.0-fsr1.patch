@@ -36,7 +36,7 @@ index de29d23..eab2745 100644
          profile.insert(
              "swapchain_image_count_compatibility",
 diff --git a/engine/mako-render/src/gamescope_scaling_surface.cpp b/engine/mako-render/src/gamescope_scaling_surface.cpp
-index 39c5faf..ba9e888 100644
+index 39c5faf..e4328bf 100644
 --- a/engine/mako-render/src/gamescope_scaling_surface.cpp
 +++ b/engine/mako-render/src/gamescope_scaling_surface.cpp
 @@ -214,6 +214,11 @@ struct GamescopeScalingSurface::Impl {
@@ -76,7 +76,29 @@ index 39c5faf..ba9e888 100644
      }
      static void presentTiming(void* data, wl_proxy*, uint32_t serialHi, uint32_t serialLo,
              uint32_t queueHi, uint32_t queueLo, uint32_t latchHi, uint32_t latchLo,
-@@ -1408,6 +1427,13 @@ VkResult GamescopeScalingSurface::preparePresent(
+@@ -1369,7 +1388,8 @@ VkResult GamescopeScalingSurface::preparePresent(
+         const size_t outputBatchSize, const bool generationEnabled,
+         const std::optional<uint64_t> sourceFrameSerial,
+         std::optional<std::chrono::steady_clock::time_point>* const scheduledDeadline,
+-        const std::optional<std::chrono::steady_clock::time_point> sourceDeadline) {
++        const std::optional<std::chrono::steady_clock::time_point> sourceDeadline,
++        const bool variableRefresh) {
+     std::unique_lock lock(impl->mutex);
+     auto found = impl->surfaces.find(surface);
+     if (found == impl->surfaces.end())
+@@ -1386,7 +1406,10 @@ VkResult GamescopeScalingSurface::preparePresent(
+     if (dispatched != VK_SUCCESS)
+         return dispatched;
+     std::optional<OrderedPresentTimeline::Slot> slot;
+-    if (content->second->compositorPresentMode == VK_PRESENT_MODE_FIFO_KHR &&
++    // lumen-tools: under VRR a FIFO commit is quantized to refresh ticks (see the header).
++    const bool vrrMailbox = variableRefresh &&
++        content->second->compositorPresentMode == VK_PRESENT_MODE_FIFO_KHR;
++    if (!vrrMailbox && content->second->compositorPresentMode == VK_PRESENT_MODE_FIFO_KHR &&
+             OrderedPresentTimeline::validRate(content->second->refreshHz)) {
+         if (OrderedPresentTimeline::validRate(refreshHz))
+             content->second->refreshHz = refreshHz;
+@@ -1408,6 +1431,13 @@ VkResult GamescopeScalingSurface::preparePresent(
                  refreshRate = 1e9 / static_cast<double>(interval);
              if (validCycle(cycle) && (!validCycle(interval) || cycle >= interval))
                  outputRate = std::min(outputRate, 1e9 / static_cast<double>(cycle));
@@ -90,7 +112,7 @@ index 39c5faf..ba9e888 100644
          }
          slot = content->second->presentTimeline.schedule(
              now, outputRate, refreshRate, outputBatchSize, generationEnabled, sourceDeadline);
-@@ -1438,6 +1464,48 @@ VkResult GamescopeScalingSurface::preparePresent(
+@@ -1438,14 +1468,55 @@ VkResult GamescopeScalingSurface::preparePresent(
              surface, swapchain, "present-after-wait");
          if (afterWait != VK_SUCCESS)
              return afterWait;
@@ -139,6 +161,42 @@ index 39c5faf..ba9e888 100644
      }
      wl_argument args[2]{{.u = found->second->server}, {.u = found->second->window}};
      impl->marshal(content->second->proxy, 1, nullptr, 1, 0, args);
+     if (content->second->compositorPresentMode) {
+         wl_argument mode{
+-            .u = static_cast<uint32_t>(
+-                *content->second->compositorPresentMode
+-            ),
++            .u = static_cast<uint32_t>(vrrMailbox
++                ? VK_PRESENT_MODE_MAILBOX_KHR : *content->second->compositorPresentMode),
+         };
+         impl->marshal(content->second->proxy, 3, nullptr, 1, 0, &mode);
+     }
+diff --git a/engine/mako-render/src/gamescope_scaling_surface.hpp b/engine/mako-render/src/gamescope_scaling_surface.hpp
+index d8f604a..fa9d195 100644
+--- a/engine/mako-render/src/gamescope_scaling_surface.hpp
++++ b/engine/mako-render/src/gamescope_scaling_surface.hpp
+@@ -109,13 +109,20 @@ namespace mako::layer {
+         /// without a query or wait; nullopt means no owned output clock.
+         /// sourceDeadline bounds submission waits to an existing source-cap
+         /// interval without changing compositor display targets.
++        /// Modified by lumen-tools (2026) for Decky Smooth Frames: variableRefresh (VRR in use)
++        /// commits as MAILBOX without the ordered timeline. Gamescope latches FIFO
++        /// commits only on its refresh ticks, which under VRR puts every output on
++        /// the maximum refresh's grid (8.3 ms steps at 120 Hz); a MAILBOX commit is
++        /// latched when ready and flipped at once, so the outputs keep the spacing
++        /// they were presented with (paced by the frame generation layer).
+         [[nodiscard]] VkResult preparePresent(
+             VkSurfaceKHR surface, VkSwapchainKHR swapchain,
+             double outputFps = 0.0, uint32_t refreshHz = 0,
+             size_t outputBatchSize = 1, bool generationEnabled = false,
+             std::optional<uint64_t> sourceFrameSerial = std::nullopt,
+             std::optional<std::chrono::steady_clock::time_point>* scheduledDeadline = nullptr,
+-            std::optional<std::chrono::steady_clock::time_point> sourceDeadline = std::nullopt);
++            std::optional<std::chrono::steady_clock::time_point> sourceDeadline = std::nullopt,
++            bool variableRefresh = false);
+         [[nodiscard]] bool owns(VkSurfaceKHR surface) const;
+         [[nodiscard]] bool hdrEnabled() const;
+ 
 diff --git a/engine/mako-render/src/profile_update.hpp b/engine/mako-render/src/profile_update.hpp
 index d0bbfd8..a1df688 100644
 --- a/engine/mako-render/src/profile_update.hpp
@@ -4445,6 +4503,21 @@ index 6641d19..a86e15a 100644
          vk::DescriptorSet descriptorSet;
          std::optional<vk::DescriptorPool> directDescriptorPool;
          std::vector<vk::DescriptorSet> directDescriptorSets;
+diff --git a/engine/mako-render/src/swapchain/present/retirement.cpp b/engine/mako-render/src/swapchain/present/retirement.cpp
+index 50741ca..9887add 100644
+--- a/engine/mako-render/src/swapchain/present/retirement.cpp
++++ b/engine/mako-render/src/swapchain/present/retirement.cpp
+@@ -143,7 +143,9 @@ VkResult Swapchain::queuePresentWithRetirementFence(
+                     this->gamescopeRefreshHz.value_or(0),
+                     this->bridgeOutputBatchSize, outputPolicy.generatedTimeline,
+                     this->frameState.realFrameIndex,
+-                    &this->orderedPresentationDeadline, this->outputSourceDeadline);
++                    &this->orderedPresentationDeadline, this->outputSourceDeadline,
++                    // Modified by lumen-tools (2026) for Decky Smooth Frames: VRR in use.
++                    this->gamescopePresentationFeedback.variableRefreshRequested());
+             if (prepared != VK_SUCCESS)
+                 return completeRejectedPresent(vk.df().QueueSubmit,
+                     queue, presentInfo, prepared);
 diff --git a/engine/mako-render/tests/gamescope_scaling_surface_tests.cpp b/engine/mako-render/tests/gamescope_scaling_surface_tests.cpp
 index 2f3da77..89f8f34 100644
 --- a/engine/mako-render/tests/gamescope_scaling_surface_tests.cpp
