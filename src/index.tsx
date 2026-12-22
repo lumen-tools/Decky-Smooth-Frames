@@ -14,7 +14,7 @@ import {
   syncSteam,
   useSteamNote,
 } from "./steam";
-import { GamesPage, ListedGame, OpenGamesButton } from "./games";
+import { gameCountText, GamesPage, ListedGame, OpenGamesButton, useGameCount } from "./games";
 import { MangoFlatpakSection } from "./flatpak";
 
 // ---------------------------------------------------------------------------------------------
@@ -943,7 +943,9 @@ function MainContent({ openGames }: { openGames: () => void }) {
   const [launchOk, setLaunchOk] = useState(true);
   const [live, setLive] = useState<Live | null>(null);
   const [games, setGames] = useState<GameEntry[]>([]);
-  const enabledCount = games.filter((g) => g.enabled).length;
+  const enabledIds = games.filter((g) => g.enabled).map((g) => g.appid);
+  const enabledCount = enabledIds.length; // uninstalled games too: "Remove from all games" cleans them up as well
+  const gameCount = useGameCount(enabledIds, installedGames);
   const [cleaning, setCleaning] = useState(false);
   const steamNote = useSteamNote();
   const [auto, setAuto] = useState(true);
@@ -1210,7 +1212,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
 
       <OpenGamesButton
         onOpen={openGames}
-        description={`Turn Smooth Frames on for a game before it starts: no restart needed. On in ${enabledCount} game${enabledCount === 1 ? "" : "s"}.`}
+        description={`Turn Smooth Frames on for a game before it starts: no restart needed.${gameCount ? ` On in ${gameCountText(gameCount)}.` : ""}`}
       />
       <MangoFlatpakSection />
 
@@ -1218,7 +1220,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
           <PanelSectionRow>
             <ButtonItem
               layout="below"
-              description={`Smooth Frames is on in ${enabledCount} game${enabledCount === 1 ? "" : "s"}. This turns it off everywhere and cleans up the launch options – do this before uninstalling the plugin.`}
+              description={`${gameCount ? `Smooth Frames is on in ${gameCountText(gameCount)}. ` : ""}This turns it off everywhere and cleans up the launch options – do this before uninstalling the plugin.`}
               onClick={removeAll}
             >
               {cleaning ? "Removing…" : enabledCount === 0 ? "No game has Smooth Frames" : "Remove Smooth Frames from all games"}
