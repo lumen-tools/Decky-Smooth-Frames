@@ -1194,7 +1194,14 @@ class Store:
     """Settings live with each enabled game; a new game starts from the device defaults."""
 
     def __init__(self):
-        self.data = {"games": {}, "steam_auto": True}
+        # games: {appid: {name, enabled, profile, changed, own, since}}. Every game has its own profile:
+        # a game turned on for the first time takes the default profile when it starts, and that copy is
+        # its own from then on. Until then own is False and profile follows the default profile.
+        # default_profile: what the user changed in it; the rest are the plugin's own defaults, which
+        # follow the screen.
+        self.data = {"games": {}, "steam_auto": True, "default_profile": {}}
+        # deleted while the game runs: written as off until it ends, so it stops at once
+        self.leaving = {}
         self.migrated_from_old_name = False
         # Compare (A/B): real frames only at the same limit, for the running session only
         self.compare = {}  # appid -> session start
@@ -1233,6 +1240,7 @@ class Store:
             own = g.get("custom", True) if "custom" in g else True
             profile = g.get("profile") if own or old_default is None else old_default
             changed = g.get("changed")
+            since = g.get("since", 0)
             if isinstance(profile, dict) and "fg" not in profile:
                 # before 1.3.0 switching a game on meant frame generation on: keep it that way
                 profile = {**profile, "fg": True}
@@ -1241,8 +1249,15 @@ class Store:
                 "enabled": bool(g.get("enabled", True)),
                 "profile": sanitize_profile(profile),
                 "changed": float(changed) if isinstance(changed, (int, float)) else 0.0,
+                # up to 1.6.6 every game had its own settings from the moment it was turned on
+                "own": g.get("own", True) is not False,
+                "since": since if isinstance(since, (int, float)) else 0,
             }
         self.data["games"] = games
+        stored = raw.get("default_profile")
+        if isinstance(stored, dict):
+            clean = sanitize_profile({**default_profile(), **stored})
+            self.data["default_profile"] = {k: clean[k] for k in stored if k in clean}
         # the plugin sets Steam's frame limit and refresh rate while frames are generated
         self.data["steam_auto"] = raw.get("steam_auto", True) is not False
         # launch options still pointing at the old wrapper are rewritten by the frontend
@@ -1254,20 +1269,90 @@ class Store:
 
     def effective_profile(self, appid: str) -> dict:
         g = self.data["games"].get(appid)
-        return g["profile"] if g else default_profile()
+        return g["profile"] if g else self.default_profile()
+
+    def default_profile(self) -> dict:
+        return sanitize_profile({**default_profile(), **self.data["default_profile"]})
+
+    def set_default_profile(self, profile):
+        """profile: the whole edited profile; None: back to the plugin's own defaults."""
+        self.settle()  # games started meanwhile keep the default profile they started with
+        base = default_profile()
+        new = sanitize_profile(profile) if profile is not None else base
+        self.data["default_profile"] = {k: v for k, v in new.items() if v != base[k]}
+        self.settle()
+
+    def settle(self) -> bool:
+        """A game without its own profile that was started since it was turned on now has one: the
+        default profile as it was then. The others follow the default profile."""
+        changed = False
+        for appid, g in self.data["games"].items():
+            if g["own"]:
+                continue
+            sess = _read_session(appid)
+            if g["enabled"] and sess and sess["on"] and sess["start"] >= int(g["since"]):
+                g["own"] = changed = True
+            elif g["profile"] != self.default_profile():
+                g["profile"] = self.default_profile()
+                changed = True
+        return changed
+
+    def turn_on(self, appid: str, name: str, enabled: bool, running: bool):
+        """running: turned on in the running game, which takes the default profile at once."""
+        games = self.data["games"]
+        g = games.get(appid)
+        if g is None:
+            if not enabled:
+                return
+            g = games[appid] = {"name": "", "enabled": False, "profile": self.default_profile(), "changed": 0.0,
+                                "own": False, "since": 0}
+            old = self.leaving.pop(appid, None)
+            if old:
+                # deleted and turned on again in the same session: a restart only if the default
+                # profile differs in something that is read at the game's start
+                differs = any(old["profile"][k] != g["profile"][k] for k in RESTART_KEYS)
+                g["changed"] = time.time() if differs else old["changed"]
+        g["name"] = str(name or g["name"])[:200]
+        if enabled and not g["enabled"]:
+            g["since"] = int(time.time())
+        g["enabled"] = bool(enabled)
+        if enabled and running:
+            g["own"] = True
+        if not enabled:
+            self.compare.pop(appid, None)
+            if not g["own"]:
+                del games[appid]  # never started: there is no profile to keep
+
+    def delete(self, appid: str):
+        """The game's profile is gone and the plugin is off for it."""
+        g = self.data["games"].pop(appid, None)
+        self.compare.pop(appid, None)
+        if g and self._runs(appid):
+            self.leaving[appid] = {**g, "enabled": False}
+
+    @staticmethod
+    def _runs(appid: str) -> bool:
+        sess = _read_session(appid)
+        return bool(sess and _pid_is_session(sess["pid"], appid))
+
+    def written_games(self) -> dict:
+        """The games the configuration files are written for."""
+        self.leaving = {a: g for a, g in self.leaving.items() if a not in self.data["games"] and self._runs(a)}
+        return {**self.leaving, **self.data["games"]}
 
     def write_env_files(self):
+        games = self.written_games()
         os.makedirs(ENV_DIR, exist_ok=True)
         # The wrapper falls back to default.env for an unknown app id: off.
         off = profile_to_env({}, "0", enabled=False)
         wanted = {"default.env": off}
         mango = mangohud_layer() is not None
-        for appid, g in self.data["games"].items():
+        for appid, g in games.items():
             wanted[f"{appid}.env"] = profile_to_env(g["profile"], appid, g["enabled"], mango)
         for name, content in wanted.items():
             _write_if_changed(os.path.join(ENV_DIR, name), content.encode("utf-8"))
         os.makedirs(CONTROL_DIR, exist_ok=True)
-        for appid, g in self.data["games"].items():
+        for appid, g in games.items():
             # the limit belongs to frame generation and to scaling only: otherwise the game runs untouched
             on = g["enabled"] and g["profile"]["fg"]
             if on and self.compare_active(appid):
@@ -1292,7 +1377,7 @@ class Store:
         # MAKO's configuration: games with scaling on (the layer re-reads it while the game runs)
         parts = ["# Generated by Decky Smooth Frames. Edits are overwritten; use the plugin instead.",
                  "version = 2", "", "[global]", "allow_fp16 = true"]
-        for appid, g in sorted(self.data["games"].items()):
+        for appid, g in sorted(games.items()):
             if g["enabled"] and g["profile"]["scaling"] != "off":
                 parts += ["", profile_to_mako(appid, g["profile"]).rstrip("\n")]
         mako = ("\n".join(parts) + "\n").encode("utf-8")
@@ -1851,6 +1936,7 @@ class Plugin:
         asyncio.get_running_loop().create_task(self._mangohud_flatpak_auto())
         self.store = Store()
         self.store.load()
+        self.store.settle()
         self._lock = asyncio.Lock()
         self.live = LiveTracker()
         self.layer_error = None
@@ -1949,6 +2035,7 @@ class Plugin:
         return {
             "appid": appid,
             "enabled": bool(g and g["enabled"]),
+            "own": bool(g and g["own"]),
             "profile": self.store.effective_profile(appid),
             "compare": self.store.compare_active(appid),
         }
@@ -1986,19 +2073,26 @@ class Plugin:
                    for e in await self._run(shared_game, "smooth-frames", appid))
 
     async def get_game(self, appid) -> dict:
+        if self.store.settle():
+            await self._run(self.store.save)
         return self._game_view(valid_appid(appid))
 
-    async def set_game_enabled(self, appid, name: str, enabled: bool) -> dict:
+    async def set_game_enabled(self, appid, name: str, enabled: bool, running: bool = False) -> dict:
+        """running: switched in the running game (its panel), not in the list before its start."""
         appid = valid_appid(appid)
-        g = self.store.data["games"].setdefault(
-            appid, {"name": "", "enabled": False, "profile": default_profile(), "changed": 0.0}
-        )
-        g["name"] = str(name or g["name"])[:200]
-        g["enabled"] = bool(enabled)
-        if not g["enabled"]:
-            self.store.compare.pop(appid, None)
+        self.store.settle()
+        self.store.turn_on(appid, name, bool(enabled), bool(running))
         await self._run(self.store.save)
         return self._game_view(appid)
+
+    async def get_default_profile(self) -> dict:
+        return self.store.default_profile()
+
+    async def set_default_profile(self, profile) -> dict:
+        """The profile a game without its own takes when it starts. None: the plugin's defaults."""
+        self.store.set_default_profile(profile)
+        await self._run(self.store.save)
+        return self.store.default_profile()
 
     async def set_game_profile(self, appid, profile: dict) -> dict:
         appid = valid_appid(appid)
@@ -2012,37 +2106,32 @@ class Plugin:
             if any(new[k] != g["profile"][k] for k in RESTART_KEYS):
                 g["changed"] = time.time()
             g["profile"] = new
+            g["own"] = True
             if not new["fg"] or new["limit"] <= 0:
                 self.store.compare.pop(appid, None)  # nothing left to compare against
             await self._run(self.store.save)
         return self._game_view(appid)
 
-    async def reset_game_profile(self, appid) -> dict:
-        # the Frame Generation options' reset: the switch and scaling keep their settings
+    async def delete_game(self, appid) -> dict:
+        """Deletes the game's profile and turns the plugin off for it."""
         appid = valid_appid(appid)
-        fresh = default_profile()
-        cur = self.store.effective_profile(appid)
-        for key in ("fg", "scaling", "scale_mode", "scale_factor", "sharpness"):
-            fresh[key] = cur[key]
-        return await self.set_game_profile(appid, fresh)
-
-    async def forget_game(self, appid) -> bool:
-        appid = valid_appid(appid)
-        self.store.data["games"].pop(appid, None)
+        self.store.delete(appid)
         await self._run(self.store.save)
-        return True
+        return self._game_view(appid)
 
     async def list_games(self) -> list:
+        if self.store.settle():
+            await self._run(self.store.save)
         games = [
-            {"appid": a, "name": g["name"], "enabled": g["enabled"]}
+            {"appid": a, "name": g["name"], "enabled": g["enabled"], "own": g["own"]}
             for a, g in sorted(self.store.data["games"].items(), key=lambda kv: kv[1]["name"].lower())
         ]
         # games whose launch options in Steam still call the wrapper, also if the plugin's list
-        # lost them: "Remove from all games" finds them too
+        # lost them: "Delete all game profiles" cleans them up too
         known = {g["appid"] for g in games}
         for appid in await self._run(games_with_launch_option_part, "smooth-frames-run"):
             if appid not in known:
-                games.append({"appid": appid, "name": "", "enabled": True})
+                games.append({"appid": appid, "name": "", "enabled": True, "own": False})
         return games
 
     # --- Steam's frame limit and refresh rate, set by the frontend to fit the frames on screen

@@ -23,8 +23,8 @@ Resolution, renders the game smaller and scales it up before frame generation.
 - **Built around the running game**: start a game, open the Quick Access Menu, flip *Smooth Frames*.
   The game's name and its live status sit right under the toggle. Like a game profile in AMD
   Software, turning a game on only prepares it: *Frame Generation* and *Scaling* start off and are
-  switched on below. Every game keeps its own settings; a newly enabled game starts from the device
-  defaults. The plugin writes the Steam launch option for you
+  switched on below. Every game keeps its own settings; a newly enabled game starts from your default
+  profile. The plugin writes the Steam launch option for you
   (`<wrapper> <appid> %command%`) and keeps any options you already had.
 - **Live status**: reads the layer's own statistics and shows whether frames are really being
   generated (real FPS → output FPS) and plain-language reasons when not (frame rate too low,
@@ -190,9 +190,23 @@ for v in $have; do echo "$need" | grep -qx "$v" || flatpak uninstall --user -y o
 
 In Flatpak apps this covers MangoHud's limit of the real frames; whether frame generation reaches into a Flatpak has not been tested.
 
+## Default profile and game profiles
+
+While no game runs, the panel shows the **default profile**. A game without its own profile takes a copy of it when it
+starts, and from then on that copy is the game's own profile: changes made in the game stay there, and later changes to the
+default profile do not touch it. The frame
+generation options and scaling, which need a game restart, are in effect from the first start that way.
+
+- **Turning a game off** keeps its profile.
+- **Delete game profile** (in the running game, or in the list under *Manually activate for game*) deletes one game's
+  settings and launch option and turns Smooth Frames off for it, at once also in a running game (scaling stays on
+  until the game restarts). Turned on again,
+  the game starts from the default profile.
+- **Delete all game profiles** does this for every game. The default profile stays; *Reset default profile* sets it back.
+
 ## Uninstalling
 
-Press *Remove Smooth Frames from all games* first (that also cleans the launch options), then uninstall
+Press *Delete all game profiles* first (that also cleans the launch options), then uninstall
 the plugin; it removes its layer from `~/.local`. If you uninstall the plugin first, the wrapper
 stays in place and simply starts games without frame generation.
 
