@@ -99,14 +99,24 @@ Resolution, renders the game smaller and scales it up before frame generation.
 
 ## Install
 
-1. Install [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader).
-2. Download `Decky-Smooth-Frames.zip` from the
-   [latest release](https://github.com/lumen-tools/Decky-Smooth-Frames/releases/latest).
-3. Decky settings → *Developer mode* on → *Developer* → *Install plugin from ZIP* → pick
-   `Decky-Smooth-Frames.zip`.
+**Type:** Decky plugin, for SteamOS devices only (Steam Deck, Legion Go S, Steam Machine …). It is not in the Decky Plugin Store, and there is no Windows or Mac version.
+
+1. Install [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) if you do not have it yet.
+2. Open the Quick Access Menu (**…** button) → Decky (plug icon) → **gear icon** → **General** and turn on **Developer mode**.
+3. In the same settings, open **Developer** → **Install Plugin from URL** and enter:
+   ```
+   https://github.com/lumen-tools/Decky-Smooth-Frames/releases/latest/download/Decky-Smooth-Frames.zip
+   ```
+   Or download `Decky-Smooth-Frames.zip` from the [latest release](https://github.com/lumen-tools/Decky-Smooth-Frames/releases/latest) (in desktop mode, do not unzip it) and choose **Install Plugin from ZIP File**.
 4. Start a game, open the Quick Access Menu, turn on *Smooth Frames*, then **restart the game** once (the
    layer is loaded when the game starts). Then switch on *Frame Generation* and/or *Scaling*.
    Frame generation and the limit switch instantly in that game.
+
+**Update:** install the new version the same way, over the old one. Your settings are kept.
+
+**Uninstall:** press **Remove Smooth Frames from all games** in the plugin first (see [Uninstalling](#uninstalling)), then Decky → gear icon → **Plugins** → **⋯** next to Decky Smooth Frames → **Uninstall**.
+
+### Turning a game on
 
 Or turn a game on before you start it: **Manually activate for game** opens a list of the installed
 games (Steam and non-Steam, the most recently played first, with a search). Switch the game on there;
