@@ -66,8 +66,10 @@ Resolution, renders the game smaller and scales it up before frame generation.
   (… → Performance) and sets the refresh rate that fits the frames on screen (e.g. 60 Hz for
   30 → 60 FPS), on the built-in screen of the device. When the game ends,
   Steam's settings go back to what they were. The base FPS slider only offers frame rates that fit
-  the screen, like Steam's own slider. With VRR on in Steam, only Steam's frame limit is turned off;
-  external displays are left alone (a box names the rates that fit).
+  the screen, like Steam's own slider. With *Set Steam's refresh rate* off, the plugin still keeps Steam's frame limit off, only the refresh rate is then yours to set.
+  With VRR on in Steam the switch is greyed out: the screen follows the frame rate by itself, Steam's frame
+  limit is turned off and a built-in screen stays at its highest refresh rate. External displays without VRR are
+  left alone (a box names the rates that fit).
 - **Games with anti-cheat get a notice** (EasyAntiCheat, BattlEye and others, found by their
   files in the game's folder): a yellow box under the toggle, and a message when you turn such a
   game on in the list. Nothing is blocked: Smooth Frames runs in them at your own risk, as an
