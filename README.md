@@ -20,6 +20,7 @@ Resolution, renders the game smaller and scales it up before frame generation.
 
 <p align="center">
   <img src="docs/images/screenshot.png" width="320" alt="Decky Smooth Frames in the Quick Access Menu">
+  <img src="docs/images/scaling.png" width="320" alt="Decky Smooth Frames: the Scaling settings">
   <br>
   <sub>The plugin's own interface, rendered outside of Steam with example values.</sub>
 </p>
