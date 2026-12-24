@@ -847,7 +847,7 @@ DEFAULT_PROFILE = {
     # Scaling, as in AMD's RSR: the game renders smaller, FSR 1 scales it up before frame generation
     "scaling": "off",             # Off / FSR
     "scale_mode": "auto",         # Auto: up to the screen size / Custom: the factor below
-    "scale_factor": 150,          # hundredths: 1.00-2.00 in 0.05 steps, shown like Lossless Scaling's factor
+    "scale_factor": 150,          # hundredths: 1.00-10.00 in 0.05 steps, shown like Lossless Scaling's factor
     "sharpness": 90,              # percent; 90 % = RCAS 0.2 stops, Gamescope's default
 }
 
@@ -868,13 +868,13 @@ CHOICES = {
     "scale_mode": ("auto", "custom"),
     "limit_method": ("early", "late"),
 }
-INTS = {"limit": (0, 240), "scale_factor": (100, 200), "sharpness": (0, 100)}
+INTS = {"limit": (0, 240), "scale_factor": (100, 1000), "sharpness": (0, 100)}
 BOOLS = ("fg",)
 # only at the next game start: they decide which layers load or how large the game renders
 RESTART_KEYS = ("search_mode", "performance_mode", "fast_motion", "scaling", "scale_mode", "scale_factor")
 # MAKO's highest factor. With Auto, MAKO caps it at Gamescope's output size (aspect ratio kept),
 # recomputed whenever the game creates its swapchain, so in-game resolution changes follow.
-AUTO_SCALE_FACTOR = 200
+AUTO_SCALE_FACTOR = 1000
 
 
 # ---------------------------------------------------------------------------------------------

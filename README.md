@@ -85,8 +85,8 @@ Resolution, renders the game smaller and scales it up before frame generation.
   Radeon Super Resolution, you lower the resolution in the game's settings and FSR 1 scales it up
   in both of its passes, EASU (upscaling) and RCAS (sharpening), **before** frame generation, so
   the generated frames are made from the full-resolution image. *Auto* scales up to the screen size
-  (at most 2×, aspect ratio kept) and follows resolution changes in the game; *Custom* uses a
-  *Factor* of 1.0–2.0 in 0.05 steps, at most up to the screen size. Turning scaling on or off and
+  (aspect ratio kept) and follows resolution changes in the game; *Custom* uses a
+  *Factor* of 1.0–10.0 in 0.05 steps, at most up to the screen size. Turning scaling on or off and
   changing the mode or factor need a game restart; sharpness applies instantly. The live status
   shows the resolutions, e.g. `Scaling: FSR · 854×534 → 1280×800`.
 - **Nothing to install separately**: the layer ships with the plugin and is registered under its

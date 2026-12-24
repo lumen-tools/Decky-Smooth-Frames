@@ -34,7 +34,7 @@ interface Profile {
   // scaling with FSR 1, as in AMD's RSR
   scaling: "off" | "fsr";
   scale_mode: "auto" | "custom";
-  scale_factor: number; // hundredths, 100-200 = 1.00-2.00
+  scale_factor: number; // hundredths, 100-1000 = 1.00-10.00
   sharpness: number; // percent
 }
 
@@ -768,7 +768,7 @@ function formatFactor(hundredths: number): string {
 }
 
 // Scaling with FSR 1, as in AMD's RSR: the game renders smaller, FSR 1 scales it to the screen
-// before frame generation. Auto fills the screen; Custom uses a factor of 1.0-2.0.
+// before frame generation. Auto fills the screen; Custom uses a factor of 1.0-10.0.
 function ScalingSettings({ profile, onChange }: { profile: Profile; onChange: (p: Profile) => void }) {
   const [p, set] = useProfileEditor(profile, onChange);
   const on = p.scaling !== "off";
@@ -799,7 +799,7 @@ function ScalingSettings({ profile, onChange }: { profile: Profile; onChange: (p
               description={
                 custom
                   ? "The game's resolution × the factor, at most the screen size. Restart the game after changing it."
-                  : "Scales the game's resolution up to the screen size (at most 2×), keeping its aspect ratio."
+                  : "Scales the game's resolution up to the screen size, keeping its aspect ratio."
               }
               rgOptions={[
                 { data: "auto", label: "Auto" },
@@ -815,15 +815,14 @@ function ScalingSettings({ profile, onChange }: { profile: Profile; onChange: (p
                 label={`Factor  ${formatFactor(p.scale_factor)}`}
                 value={p.scale_factor}
                 min={100}
-                max={200}
+                max={1000}
                 step={5}
-                notchCount={5}
+                notchCount={4}
                 notchLabels={[
-                  { notchIndex: 0, label: "1.0", value: 100 },
-                  { notchIndex: 1, label: "1.25", value: 125 },
-                  { notchIndex: 2, label: "1.5", value: 150 },
-                  { notchIndex: 3, label: "1.75", value: 175 },
-                  { notchIndex: 4, label: "2.0", value: 200 },
+                  { notchIndex: 0, label: "1", value: 100 },
+                  { notchIndex: 1, label: "4", value: 400 },
+                  { notchIndex: 2, label: "7", value: 700 },
+                  { notchIndex: 3, label: "10", value: 1000 },
                 ]}
                 onChange={(n) => set("scale_factor", n, true)}
               />
